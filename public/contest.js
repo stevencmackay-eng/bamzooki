@@ -4,6 +4,7 @@
 // in its place when it is drawn.
 // Sumo puts two Zooks in one ring, where they can push each other.
 import { Zook, makeWorld, hull, cross, STEP, WORLD_GROUPS } from './zook.js';
+import { describeFight } from './fight.js';
 
 export const MAX_PLAYERS = 8;
 export const EVENTS = {
@@ -12,6 +13,7 @@ export const EVENTS = {
   push: { name: 'Block push', rule: 'Push the heavy block as far as you can in 10 seconds.', limit: 10, block: 0.1 },
   sumo: { name: 'Sumo', rule: 'Push the other Zook out of the ring. After 30 seconds, the Zook nearest the centre wins.', limit: 30, pairs: true },
   tug: { name: 'Tug of war', rule: 'Pull the red flag over the line on your side. After 30 seconds, the side it is on wins.', limit: 30, pairs: true, pull: 3 },
+  fight: { name: 'Deathmatch', rule: 'Last Zook standing wins.', live: true }, // steered by the players, see fight.js. Always the last of a match, so it isn't in ORDER
 };
 export const ORDER = ['sprint', 'hurdles', 'push', 'sumo', 'tug'];
 export const eventsFor = players => ORDER.filter(e => !EVENTS[e].pairs || players % 2 === 0);
@@ -58,9 +60,11 @@ export class Contest {
     return this.players.map((p, i) => { const q = p.zook.torso.rotation(), t = p.zook.position(), h = this.rope.hooks[i], u = [q.x, q.y, q.z], c = cross(u, h), c2 = cross(u, c); return [t.x, t.y, t.z].map((v, k) => v + h[k] + 2 * (q.w * c[k] + c2[k])); });
   }
   step() {
+    if (this.failed()) return;
     const { players, over } = this, spots = this.rules.pairs && players.map(p => p.zook.position());
     players.forEach((p, i) => p.zook.drive(over ? null : this.rope ? { x: 0, z: i ? -60 : 60 } : spots ? spots[1 - i] : { x: 0, z: (this.rules.length || 30) + 6 }));
     this.world.step(); this.time += STEP; if (this.failed()) return;
+    if (this.rules.pairs) for (const p of players) p.wild = Math.max(...p.zook.bodies.map(({ rb }) => { const w = rb.angvel(); return Math.hypot(w.x, w.y, w.z); }));
     if (!over) { if (this.rope) this.tug(); else if (spots) this.wrestle(); else if (this.rules.block) this.push(players[0]); else this.race(players[0]); if (this.over) this.ended = this.time; }
     else if (this.time >= this.ended + SETTLE) this.done = true;
   }
@@ -71,6 +75,8 @@ export class Contest {
   // A Zook the physics has failed for is out on the spot, before it can spoil its rival or its result.
   failed() {
     const out = this.players.map(p => p.zook.broken() || (!!p.block && !Number.isFinite(p.block.translation().z))); if (!out.includes(true)) return false;
+    // Touching or tied Zooks can fail in the same instant. Then the one that was spinning faster just before is to blame.
+    const [a, b] = this.players; if (out.length === 2 && out[0] && out[1] && a.wild !== b.wild) out[a.wild > b.wild ? 1 : 0] = false;
     if (!this.over) this.players.forEach((p, i) => { p.state = out[i] ? 'broke' : 'won'; p.time = out[i] ? null : this.time; if (out[i]) p.best = -Infinity; });
     if (!this.over) this.ended = this.time; this.over = this.done = true; return true;
   }
@@ -123,6 +129,7 @@ export function pairUp(totals, met = []) {
   const order = totals.map((_, i) => i).sort((a, b) => totals[b] - totals[a] || a - b); return pick(order) || pairUp(totals);
 }
 export function describe(event, r) {
+  if (EVENTS[event].live) return describeFight(r);
   if (r.state === 'broke') return 'Came apart';
   if (EVENTS[event].pull) return r.state === 'won' ? (r.time ? `Won in ${r.time.toFixed(1)} s` : 'Won on distance') : r.state === 'lost' ? (r.time ? 'Pulled over' : 'Lost on distance') : 'Draw';
   if (EVENTS[event].pairs) return r.state === 'won' ? (r.time ? `Won in ${r.time.toFixed(1)} s` : 'Won on position') : r.state === 'lost' ? (r.time ? 'Out of the ring' : 'Lost on position') : 'Draw';

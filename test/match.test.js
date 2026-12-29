@@ -6,6 +6,7 @@ const player = (port, helps = false) => { const ws = new WebSocket(`ws://localho
   const me = { ws, got, helped: 0, open: new Promise(r => ws.on('open', r)), send: m => ws.send(JSON.stringify(m)), next: (f, from = 0) => { const h = got.slice(from).find(f); return h ? Promise.resolve(h) : new Promise((ok, no) => { const t = setTimeout(() => no(new Error('waited too long for ' + f)), 60e3); waits.push({ f, ok: m => { clearTimeout(t); ok(m); } }); }); } };
   ws.on('message', async d => { const m = JSON.parse(d);
     if (m.type === 'work') { if (!helps) return; const { frames, ...h } = record(R, m.event, m.designs), head = Buffer.from(JSON.stringify(h)), size = Buffer.alloc(4); size.writeUInt32BE(head.length); const r = await fetch(`http://localhost:${port}/work/${m.id}`, { method: 'POST', body: Buffer.concat([size, head, await pack({ ...h, frames })]) }); if (r.status === 200) me.helped++; return; }
+    if (m.type === 'host' && helps) me.send({ type: 'fought', results: m.auto.map((_, i) => i ? { time: i, health: 0, by: 0 } : { time: null, health: 50, by: null }) });
     got.push(m); for (const w of [...waits]) if (w.f(m)) { waits.splice(waits.indexOf(w), 1); w.ok(m); } });
   return me; };
 const phase = (p, n = 2) => m => m.type === 'room' && m.phase === p && m.players.length === n;
@@ -40,7 +41,7 @@ test('eight players, with their browsers working out the heats', async () => {
     assert.equal(shows.length, 5); assert.equal(all.reduce((n, p) => n + p.helped, 0), 32); assert.ok(all.every(p => p.helped >= 3));
     const sprint = shows[0]; assert.deepEqual(sprint.points, [4, 6, 2, 0, 4, 6, 2, 0]); assert.equal(sprint.results[0].time, sprint.results[4].time); // the same Zook does the same in any lane
     const sumo = shows[3]; assert.deepEqual(sumo.heats.flatMap(h => h.who).sort(), [0, 1, 2, 3, 4, 5, 6, 7]); assert.ok(sumo.points.every(p => p === 0 || p === 4));
-    assert.deepEqual(over.entries.map(e => e.points), over.entries.map((_, i) => shows.reduce((n, x) => n + x.points[i], 0)));
+    assert.deepEqual(over.entries.map(e => e.points), over.entries.map((_, i) => over.log.reduce((n, x) => n + x.points[i], 0))); assert.deepEqual(over.log.at(-1).points, [14, 0, 2, 4, 6, 8, 10, 12]);
     // The host can start the next match without waiting, and people who left are not in it.
     all[1].send({ type: 'leave' }); all[2].ws.close(); await all[0].next(m => phase('over', 7)(m) && m.players.filter(p => p.here).length === 6); all[0].send({ type: 'ready', ready: true }); all[0].send({ type: 'start' }); await all[7].next(phase('build', 6));
   } finally { await s.stop(); } });

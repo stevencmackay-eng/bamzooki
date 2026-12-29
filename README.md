@@ -1,6 +1,6 @@
 # Zook Arena
 
-Build a creature against the clock, then watch it compete online against up to seven others. Nobody steers: each Zook heads for its task by itself, so the design decides who wins.
+Build a creature against the clock, then watch it compete online against up to seven others. In the contests nobody steers: each Zook heads for its task by itself, so the design decides who wins. A match ends with a deathmatch, where players steer with W A S D and left click sets off the action they designed.
 
 A personal fan project inspired by the CBBC show *Bamzooki*. It is not connected to the BBC or Gameware Development, and contains none of the original software.
 
@@ -20,6 +20,10 @@ npm test
 | --- | --- |
 | `public/zook.js` | Physics for any design: joints, foot paths and steering |
 | `public/contest.js` | The contests, their rules, scores and recordings. Used by matches and by practice runs |
+| `public/fight.js` | The deathmatch: rules, damage, rocks, crumbling ground, Zooks that steer themselves, and snapshots |
+| `public/fight-worker.js` | Runs a deathmatch in real time in one player's browser |
+| `public/fight-view.js` | Draws a deathmatch, and its camera and controls |
+| `fights.js` | Picks the browser that runs a deathmatch and passes controls and snapshots on |
 | `public/arena.js` | Scenery for the contests, and playing back a match |
 | `public/heat-worker.js` | Works out heats of a match in a player's browser |
 | `public/designs.js` | Starter Zooks and the parts you can add |
@@ -35,6 +39,10 @@ npm test
 | `sim-worker.js` | Works out a heat on the server when no browser can |
 
 Sprint and hurdles are laid out like spokes that meet in the middle, one Zook to a spoke, and the whole body has to cross the line. The block push has lanes side by side: whoever pushes furthest in ten seconds wins. A Zook that breaks the physics is out of the contest on the spot. An even number of players adds one-on-one sumo and tug of war. A contest is made of heats: one Zook by itself in a race, or a pair in sumo and tug of war. The free server is slow, so each heat goes to one player's browser, not its own builder's where possible, and everyone watches the recording it sends back. If a browser takes too long the heat goes to another, and then to the server.
+
+The deathmatch is live. Every browser times itself on a second of the fight, the quickest one runs it, and the server passes controls to it and 15 snapshots a second to everyone else. If that browser leaves, the next one carries on from the last snapshot. A fight of eight sends roughly 3 to 15 MB from the server, and the free plan includes 5 GB a month.
+
+A part with an `act` moves on a left click, with everything attached beyond it (see `ACTS` in `public/zook.js`). Actions only exist in the deathmatch; in the other contests the part is stuck on as usual.
 
 Matches are kept in memory, so restarting the server ends them. That includes every push to `main`, which Render puts live by itself: check that `/status` shows no matches first.
 

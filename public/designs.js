@@ -1,5 +1,5 @@
 // Starter Zooks and the parts you can add.
-import { stepPath } from './zook.js';
+import { stepPath, newAct } from './zook.js';
 
 const GREEN = '#9be015', PURPLE = '#5a2bb8', WHITE = '#ffffff';
 const part = o => ({ kind: 'blob', w: 0.08, d: 0.08, square: 0, point: 0, twist: 0, colour: GREEN, colour2: '#4a1f9e', pattern: 'plain', move: 'none', phase: 0, path: stepPath(0.36, 0.16), ...o });
@@ -45,6 +45,9 @@ export const LIBRARY = {
   spider: { name: 'Spider leg', make: (p, out) => { const s = out[0] < 0 ? -1 : 1, k = [p[0] + 0.38 * s, p[1] + 0.28, p[2]]; return [part({ a: p, b: k, w: 0.05, d: 0.05 }), part({ a: k, b: [p[0] + 0.68 * s, p[1] - 0.5, p[2]], w: 0.045, d: 0.045, colour: PURPLE, move: 'two' })]; } },
   flipper: { name: 'Flipper', make: (p, out) => { const s = out[0] < 0 ? -1 : 1; return [part({ a: p, b: [p[0] + 0.42 * s, p[1] - 0.34, p[2]], w: 0.05, d: 0.13, twist: 0, colour: PURPLE, move: 'one' })]; } },
   horn: { name: 'Horn', make: (p, out) => [part({ a: p, b: [p[0] + out[0] * 0.12, p[1] + 0.3, p[2] + 0.12], w: 0.09, d: 0.09, point: 1, colour: '#fff3d6' })] },
+  ram: { name: 'Ram', make: p => [part({ a: p, b: [p[0], p[1], p[2] + 0.42], w: 0.1, d: 0.1, point: 0.85, colour: '#ff5a36', act: newAct({ to: [0, 0, 0.45] }) })] },
+  spring: { name: 'Spring', make: p => [part({ a: p, b: [p[0], p[1] - 0.16, p[2]], w: 0.13, d: 0.13, square: 0.6, colour: '#ffd21f', act: newAct({ to: [0, -0.5, 0], power: 0.8 }) })] },
+  hammer: { name: 'Hammer', make: p => { const top = [p[0], p[1] + 0.5, p[2] - 0.15]; return [part({ a: p, b: top, w: 0.05, d: 0.05, colour: '#8a5a34', act: newAct({ kind: 'swing', axis: 0, angle: 1.9 }) }), part({ a: [top[0], top[1], top[2] - 0.16], b: [top[0], top[1], top[2] + 0.2], w: 0.12, d: 0.12, square: 0.8, colour: '#8d8a99' })]; } },
   eye: { name: 'Eye', make: (p, out) => [part({ kind: 'eye', a: [p[0], p[1] - 0.02, p[2] - 0.06], b: [p[0], p[1] + 0.04, p[2] + 0.13], w: 0.1, d: 0.1, colour: WHITE })] },
 };
 export const newPart = part;
