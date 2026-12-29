@@ -70,17 +70,18 @@ export function start({ port = 0, speed = 1, patience } = {}) { // speed > 1 sho
     const run = room.run = {}, stopped = () => rooms.get(room.code) !== room || room.run !== run;
     const E = room.entries = room.players.map(p => p.entry = { name: p.name, key: p.token, points: 0, design: pictures.pack(p, p.design || STARTERS.blank()) }); update(room);
     const helpers = () => stopped() ? [] : here(room).map(p => ({ key: p.token, send: m => say(p, m) }));
-    // One contest is made of heats: every Zook by itself in a race, or pairs in sumo.
+    // One contest is made of heats: every Zook by itself in a race, or pairs in sumo and tug of war.
     const hold = async (event, who) => {
       const done = await Promise.all(who.map(w => lab.run(event, w.map(i => E[i].design), w.map(i => E[i].key), helpers))); if (done.includes(null)) return null;
       const results = []; done.forEach((h, k) => h.results.forEach((r, j) => { results[who[k][j]] = r; }));
       return { event, results, points: points(event, results), time: Math.max(...done.map(h => h.time)), heats: done.map(({ bodies, data, marks, time }, k) => ({ who: who[k], bodies, data, marks, time })) };
     };
     const events = eventsFor(E.length), races = events.filter(e => !EVENTS[e].pairs).map(e => hold(e, E.map((_, i) => [i]))); // later contests are worked out while the first one plays
-    const sumo = Promise.all(races).then(all => hold('sumo', pairUp(E.map((_, i) => all.reduce((n, c) => n + (c?.points[i] || 0), 0)))));
-    if (!events.includes('sumo')) sumo.catch(() => {});
+    // Sumo and tug of war pair Zooks by the points so far, so each waits for the ones before it.
+    const shows = [...races], met = [];
+    for (const e of events.slice(races.length)) shows.push(Promise.all(shows).then(all => { const who = pairUp(E.map((_, i) => all.reduce((n, c) => n + (c?.points[i] || 0), 0)), met); met.push(...who); return hold(e, who); }));
     for (let i = 0; i < events.length; i++) {
-      const show = await (events[i] === 'sumo' ? sumo : races[i]); if (stopped()) return;
+      const show = await shows[i]; if (stopped()) return;
       if (!show) { announce(room, { type: 'error', text: 'That contest could not be run, so nobody scores.' }); continue; }
       room.round = i + 1;
       room.show = { type: 'show', round: i + 1, rounds: events.length, names: E.map(e => e.name), designs: E.map(e => e.design), ...show, startsAt: Date.now() + wait(6) };
