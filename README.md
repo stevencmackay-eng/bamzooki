@@ -1,6 +1,6 @@
 # Zook Arena
 
-Build a creature against the clock, then watch it compete online against up to seven others. In the contests nobody steers: each Zook heads for its task by itself, so the design decides who wins. A match ends with a deathmatch, where players steer with W A S D and left click sets off the action they designed.
+Build a creature against the clock, then watch it compete online against up to seven others. In the contests nobody steers: each Zook heads for its task by itself, so the design decides who wins. The host picks the contests and how many rounds of each. The last can be a deathmatch, where players steer with W A S D and left click sets off the action they designed.
 
 A personal fan project inspired by the CBBC show *Bamzooki*. It is not connected to the BBC or Gameware Development, and contains none of the original software.
 
@@ -46,6 +46,8 @@ A part with an `act` moves on a left click, with everything attached beyond it (
 
 Matches are kept in memory, so restarting the server ends them. That includes every push to `main`, which Render puts live by itself: check that `/status` shows no matches first.
 
-To add a contest, add it to `EVENTS` and `ORDER` in `public/contest.js`, and to `stage` in `public/arena.js` if it needs scenery.
+To add a contest, add it to `EVENTS` and `ORDER` in `public/contest.js`, and to `stage` in `public/arena.js` if it needs scenery. The lobby lists it by itself, with the picture `public/levels/<contest>.webp` (312 by 234).
+
+The host's choices are the match's `plan`: rounds of each contest, 0 to leave it out, checked by `cleanPlan()`. Physics always gives the same result from the same start, so in repeat rounds the Zooks begin at another point of their step, the same for everyone.
 
 To add a body frame, add it to `FRAMES` in `public/zook.js`. A design can have 100 parts, of which 24 can move: moving parts are what the physics spends its time on.

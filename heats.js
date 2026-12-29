@@ -25,7 +25,7 @@ export function heats({ patience = 20e3, local = true } = {}) { // patience: how
     worker.on('message', m => { const job = busy; busy = null; if (job) finish(job, m.heat || null); next(); });
     worker.on('error', e => { console.error('Physics worker failed', e); const job = busy; busy = null; if (stopped) return; boot(); if (job) finish(job, null); next(); });
   };
-  const next = () => { while (!busy && queue.length) { const job = queue.shift(); if (!jobs.has(job.id)) continue; busy = job; worker.postMessage({ id: job.id, event: job.event, designs: job.designs }); } };
+  const next = () => { while (!busy && queue.length) { const job = queue.shift(); if (!jobs.has(job.id)) continue; busy = job; worker.postMessage({ id: job.id, event: job.event, designs: job.designs, start: job.start }); } };
   if (local) boot();
   function hand(job) {
     const free = job.helpers().filter(h => !job.asked.has(h.key)); let h;
@@ -33,14 +33,14 @@ export function heats({ patience = 20e3, local = true } = {}) { // patience: how
     const load = k => [...jobs.values()].filter(j => j.with === k).length;
     if (job.asked.size < 2) h = free.sort((a, b) => job.owners.includes(a.key) - job.owners.includes(b.key) || load(a.key) - load(b.key))[0];
     if (!h) { if (!local) return finish(job, null); queue.push(job); return next(); }
-    job.asked.add(h.key); job.with = h.key; h.send({ type: 'work', id: job.id, event: job.event, designs: job.designs });
+    job.asked.add(h.key); job.with = h.key; h.send({ type: 'work', id: job.id, event: job.event, designs: job.designs, start: job.start });
     // The wait allows for the other heats this browser already has.
     job.timer = setTimeout(() => hand(job), patience * (1 + load(h.key) / 4));
   }
   return {
-    // owners: keys of the Zooks' builders. helpers(): the browsers connected now, as [{ key, send }].
-    run: (event, designs, owners = [], helpers = () => []) => new Promise(done => {
-      const job = { id: randomBytes(12).toString('hex'), event, designs: designs.map(({ images, ...d }) => d), owners, helpers, asked: new Set(), done }; jobs.set(job.id, job); hand(job);
+    // start: how far through their step the Zooks begin. owners: keys of the Zooks' builders. helpers(): the browsers connected now, as [{ key, send }].
+    run: (event, designs, owners = [], helpers = () => [], start = 0) => new Promise(done => {
+      const job = { id: randomBytes(12).toString('hex'), event, designs: designs.map(({ images, ...d }) => d), start, owners, helpers, asked: new Set(), done }; jobs.set(job.id, job); hand(job);
     }),
     async take(id, body) { // a recording sent in by a browser; false if it isn't wanted
       const job = jobs.get(id); if (!job || body.length < 6) return false;

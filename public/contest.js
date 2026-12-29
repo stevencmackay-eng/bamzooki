@@ -16,7 +16,12 @@ export const EVENTS = {
   fight: { name: 'Deathmatch', rule: 'Last Zook standing wins.', live: true }, // steered by the players, see fight.js. Always the last of a match, so it isn't in ORDER
 };
 export const ORDER = ['sprint', 'hurdles', 'push', 'sumo', 'tug'];
-export const eventsFor = players => ORDER.filter(e => !EVENTS[e].pairs || players % 2 === 0);
+export const LEVELS = [...ORDER, 'fight'], MAX_ROUNDS = 5; // every contest a match can have, in the order they are played
+export const PLAN = Object.fromEntries(LEVELS.map(e => [e, 1])); // rounds of each contest. The host sets this in the lobby, and 0 leaves a contest out
+export const cleanPlan = v => Object.fromEntries(LEVELS.map(e => { const n = v && Object.hasOwn(v, e) ? v[e] : PLAN[e]; return [e, Number.isInteger(n) && n >= 0 && n <= MAX_ROUNDS ? n : PLAN[e]]; }));
+// The rounds a match will have, as [{ event, nth, of }]. Contests for pairs are left out when somebody would have no opponent.
+export const roundsFor = (plan, players) => LEVELS.filter(e => !EVENTS[e].pairs || players % 2 === 0).flatMap(event => Array.from({ length: plan[event] }, (_, i) => ({ event, nth: i + 1, of: plan[event] })));
+export const titleOf = ({ event, nth, of }) => EVENTS[event].name + (of > 1 ? `, round ${nth} of ${of}` : '');
 export const MIDDLE = 3.5; // radius of the finishing circle
 export const LANE = 2.8; // metres between the lanes of the block push
 export const HURDLE = { width: 3.6, height: 0.13, depth: 0.12 };
@@ -35,7 +40,8 @@ export function tugRope(designs) { const hooks = designs.map(hook), rear = d => 
 
 // One heat: a single Zook in a race, or two in sumo and tug of war.
 export class Contest {
-  constructor(R, event, designs) {
+  // start: how far through their step the Zooks begin, from 0 to 1. Without it, every round of a contest would go exactly the same way.
+  constructor(R, event, designs, start = 0) {
     this.event = event; this.rules = EVENTS[event]; this.time = 0; this.over = this.done = false;
     const world = this.world = makeWorld(R);
     const box = (rb, w, h, l, grip, mass) => { const c = R.ColliderDesc.cuboid(w / 2, h / 2, l / 2).setFriction(grip).setCollisionGroups(WORLD_GROUPS); if (mass) c.setMass(mass); world.createCollider(c, rb); };
@@ -55,6 +61,7 @@ export class Contest {
       if (this.rules.block) { block = world.createRigidBody(R.RigidBodyDesc.dynamic().setTranslation(0, BLOCK.h / 2, this.rules.block + BLOCK.l / 2).setCanSleep(false)); box(block, BLOCK.w, BLOCK.h, BLOCK.l, BLOCK.grip, BLOCK.mass); }
       this.players = [player(new Zook(R, world, d, 0, -front(d)), { block })];
     }
+    for (const p of this.players) p.zook.cycle = start;
   }
   ends() { // where the rope is tied, in the world
     return this.players.map((p, i) => { const q = p.zook.torso.rotation(), t = p.zook.position(), h = this.rope.hooks[i], u = [q.x, q.y, q.z], c = cross(u, h), c2 = cross(u, c); return [t.x, t.y, t.z].map((v, k) => v + h[k] + 2 * (q.w * c[k] + c2[k])); });
@@ -147,8 +154,8 @@ export function describe(event, r) {
 // for every visible body of each Zook, then the block, as 16-bit numbers. Packed, it stores the change since the frame before.
 export const FPS = 30, MARKS = 10; // frames a second, and distance readings a second
 export const visible = c => c.players.flatMap(p => [...p.zook.bodies.filter(b => !b.socket).map(b => b.rb), ...(p.block ? [p.block] : [])]);
-export function record(R, event, designs) {
-  const c = new Contest(R, event, designs), frames = [], marks = [], every = Math.round(1 / STEP / FPS), rare = Math.round(1 / STEP / MARKS), bodies = visible(c);
+export function record(R, event, designs, start = 0) {
+  const c = new Contest(R, event, designs, start), frames = [], marks = [], every = Math.round(1 / STEP / FPS), rare = Math.round(1 / STEP / MARKS), bodies = visible(c);
   const whole = v => Math.max(-32767, Math.min(32767, Math.round(v))) || 0;
   const snap = () => { for (const rb of bodies) { const t = rb.translation(), q = rb.rotation(); if (!Number.isFinite(t.x + t.y + t.z + q.x + q.y + q.z + q.w)) { frames.push(...frames.slice(-7 * bodies.length).slice(0, 7)); continue; } frames.push(whole(t.x * 1000), whole(t.y * 1000), whole(t.z * 1000), whole(q.x * 32767), whole(q.y * 32767), whole(q.z * 32767), whole(q.w * 32767)); } };
   const mark = () => { if (c.rope || c.rules.block) marks.push(whole(c.players[0].best * 100)); if (c.rules.length) marks.push(whole((c.rules.length - Math.max(c.players[0].best, -300)) * 100)); };
