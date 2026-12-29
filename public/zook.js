@@ -15,7 +15,7 @@ export const WORLD_GROUPS = (WORLD << 16) | 0xffff;
 const zookGroups = team => { const me = 2 << team; return (me << 16) | (0xffff & ~me); }; // a Zook's own parts pass through each other, but not through another team's
 
 // Motor strength. Softer legs sag; much stiffer ones make four-legged Zooks topple.
-export const TUNING = { stiffness: 60000, damping: 500, spiderStiffness: 200000, spiderDamping: 900, swivelStiffness: 3000, swivelDamping: 100, socketMass: 1.5, socketInertia: 0.2, grip: 1.4, density: 42, steadiness: 8, iterations: 16, maxTurn: 25, furthest: 2.96, topSpin: 80, solids: 16, limbSolids: 4 };
+export const TUNING = { stiffness: 60000, damping: 500, spiderStiffness: 200000, spiderDamping: 900, swivelStiffness: 3000, swivelDamping: 100, socketMass: 1.5, socketInertia: 0.2, grip: 1.4, density: 42, steadiness: 8, iterations: 16, maxTurn: 25, furthest: 2.96, topSpin: 80, jump: 4.5, solids: 16, limbSolids: 4 };
 
 export const add = (p, q, k = 1) => [p[0] + q[0] * k, p[1] + q[1] * k, p[2] + q[2] * k];
 export const sub = (p, q) => add(p, q, -1);
@@ -197,10 +197,13 @@ function crowded(list, most) {
   return left.filter(s => s.all.length > 1).map(s => { for (const q of s.all) if (q !== s.from) q.gone = true; return { b: s.b, part: s.part, from: s.from, mass: s.mass, grip: s.grip, pts: s.all.flatMap(q => q.pts) }; });
 }
 
+const reachOf = P => Math.sqrt(P.reduce((q, _, i) => i % 3 ? q : Math.max(q, P[i] ** 2 + P[i + 1] ** 2 + P[i + 2] ** 2), 0));
+export const FOUL = 'Bad faith tactics detected', FLIGHT = 5; // hans's rule: more than this many seconds off the ground, and a Zook is out
+
 export class Zook {
   // heading turns the whole Zook about its origin (radians, 0 faces +z). Zooks in one world need different teams to bump into each other.
   constructor(R, world, design, x = 0, z = 0, { heading = 0, team = 0, actions = false } = {}) {
-    this.team = team; this.go = null; this.acts = []; this.joints = []; this.ready = 0; this.lunge = 0; this.limp = false;
+    this.air = this.down = 0; this.drift = null; this.skins = []; this.tied = false; this.team = team; this.go = null; this.acts = []; this.joints = []; this.ready = 0; this.lunge = 0; this.limp = false;
     this.world = world; this.design = design; this.cycle = 0; this.turn = 0; this.walk = 1; this.hover = false; this.fallen = 0;
     const T = TUNING, { parts } = design, byId = this.byId = Object.fromEntries(parts.map(p => [p.id, p]));
     const root = parts.find(p => p.parent == null);
@@ -260,7 +263,7 @@ export class Zook {
     for (const s of made) {
       const shape = !s.gone && R.ColliderDesc.convexHull(new Float32Array(s.pts)); if (!shape) continue; shape.setMass(s.mass).setFriction(s.grip).setCollisionGroups(groups);
       if (actions) shape.setActiveEvents(R.ActiveEvents.CONTACT_FORCE_EVENTS).setContactForceEventThreshold(120);
-      const c = world.createCollider(shape, s.b.rb); if (actions) this.colliders.push({ handle: c.handle, part: s.part, body: s.b });
+      const c = world.createCollider(shape, s.b.rb); this.skins.push(c); if (actions) this.colliders.push({ handle: c.handle, part: s.part, body: s.b });
     }
     this.torso = this.root.rb; this.torso.setAngularDamping(T.steadiness);
     this.mid = mid; this.R = R; if (actions) { this.wait = cooldown(parts); for (const a of this.acts) this.hold(a, 0); for (const a of this.acts) a.on = this.under(a.body); }
@@ -270,11 +273,38 @@ export class Zook {
   position() { return this.torso.translation(); }
   // True once the physics has failed for this Zook and a part of it is nowhere. It is out of any contest from then on.
   broken() { return this.bodies.some(({ rb }) => { const t = rb.translation(), q = rb.rotation(); return !Number.isFinite(t.x + t.y + t.z + q.x + q.y + q.z + q.w); }); }
+  // What the Zook rests on: 2 for the ground or anything else in the arena, 1 for only another Zook, 0 for nothing.
+  touching() {
+    for (const b of this.bodies) {
+      if (b.socket) continue; const y = b.rb.translation().y, P = b.pts, r = b.reach ??= reachOf(P); if (y - r > 0.02) continue;
+      const q = b.rb.rotation(), yx = 2 * (q.x * q.y + q.w * q.z), yy = 1 - 2 * (q.x * q.x + q.z * q.z), yz = 2 * (q.y * q.z - q.w * q.x);
+      for (let i = 0; i < P.length; i += 3) if (y + yx * P[i] + yy * P[i + 1] + yz * P[i + 2] < 0.02) return 2;
+    }
+    let hit = 0; // its own parts never collide with each other, so every contact is with something else
+    for (const c of this.skins) { this.world.contactPairsWith(c, o => { const kind = (o.collisionGroups() >>> 16) & WORLD ? 2 : 1; if (hit < kind) this.world.contactPair(c, o, m => { if (m.numSolverContacts() > 0) hit = kind; }); }); if (hit === 2) return 2; }
+    return hit;
+  }
+  // Call this after every step of the world. It counts how long the Zook has been off the ground, and keeps it honest while it is:
+  // with nothing to push against, only gravity can change how the Zook as a whole moves. Thrashing limbs used to leak a little push
+  // on every step, which was enough to fly.
+  settle() {
+    if (this.hover) { this.air = this.down = 0; this.drift = null; return; }
+    const on = this.touching(), was = this.drift; this.drift = null;
+    // A tap on the ground doesn't restart the count: that takes a tenth of a second of standing. On top of a rival, the count waits.
+    if (on === 2) { this.down += STEP; if (this.down > 0.1) this.air = this.down = 0; } else if (!on) this.air += STEP;
+    if (on) return;
+    // How the whole Zook was moving, then how it may move: on from where it was, or for a jump, no faster than legs could throw it.
+    const M = this.bodies.map(({ rb }) => rb.mass()), all = M.reduce((n, m) => n + m, 0), V = this.bodies.map(({ rb }) => { const v = rb.linvel(); return [v.x, v.y, v.z]; });
+    const mean = list => [0, 1, 2].map(k => list.reduce((n, v, i) => n + v[k] * M[i], 0) / all), now = mean(V), to = was && !this.tied ? [was[0], was[1] - 9.81 * STEP, was[2]] : now.map((v, k) => clamp(v, -9, k === 1 ? TUNING.jump : 9));
+    if (!Number.isFinite(now[0] + now[1] + now[2])) return;
+    const own = V.map(v => { const d = sub(v, now), l = len(d); return l > 9 ? d.map(c => c * 9 / l) : d; }), left = mean(own); // limbs, as they move about the middle
+    this.bodies.forEach(({ rb }, i) => rb.setLinvel(xyz(add(to, sub(own[i], left))), true)); this.drift = to;
+  }
   // How far the rearmost point of the whole body has got along z.
   tail() {
     let m = Infinity;
     for (const b of this.bodies) {
-      if (b.socket) continue; const o = b.rb.translation().z, P = b.pts, r = b.reach ??= Math.sqrt(P.reduce((q, _, i) => i % 3 ? q : Math.max(q, P[i] ** 2 + P[i + 1] ** 2 + P[i + 2] ** 2), 0));
+      if (b.socket) continue; const o = b.rb.translation().z, P = b.pts, r = b.reach ??= reachOf(P);
       if (o - r >= m) continue;
       const q = b.rb.rotation(), zx = 2 * (q.x * q.z - q.w * q.y), zy = 2 * (q.y * q.z + q.w * q.x), zz = 1 - 2 * (q.x * q.x + q.y * q.y);
       for (let i = 0; i < P.length; i += 3) { const z = o + zx * P[i] + zy * P[i + 1] + zz * P[i + 2]; if (z < m) m = z; }
@@ -317,7 +347,7 @@ export class Zook {
     for (const a of this.acts) Object.assign(a, { phase: 'wait', t: a.act.delay });
     if (!this.acts.length) { // a Zook with no action throws itself forward a little
       this.lunge = 0.45; const f = this.forward(), n = Math.hypot(f.x, f.z) || 1;
-      for (const { rb } of this.bodies) { const v = rb.linvel(); rb.setLinvel({ x: v.x + f.x / n * 2.6, y: v.y + 1.1, z: v.z + f.z / n * 2.6 }, true); }
+      this.drift = null; for (const { rb } of this.bodies) { const v = rb.linvel(); rb.setLinvel({ x: v.x + f.x / n * 2.6, y: v.y + 1.1, z: v.z + f.z / n * 2.6 }, true); }
     }
     return true;
   }
@@ -344,7 +374,7 @@ export class Zook {
     const p = v3(this.torso.translation()), q = this.torso.rotation(), f = this.forward(), h = heading ?? Math.atan2(f.x, f.z), to = { x: 0, y: Math.sin(h / 2), z: 0, w: Math.cos(h / 2) };
     const d = times(to, { x: -q.x, y: -q.y, z: -q.z, w: q.w }), at = [x, ground + this.base + this.mid[1] + 0.12, z], none = { x: 0, y: 0, z: 0 };
     for (const { rb } of this.bodies) { const o = add(at, turned(d, sub(v3(rb.translation()), p))); rb.setTranslation(xyz(o), true); rb.setRotation(times(d, rb.rotation()), true); rb.setLinvel(none, true); rb.setAngvel(none, true); }
-    this.fallen = 0;
+    this.fallen = 0; this.air = this.down = 0; this.drift = null;
   }
   // Foot offset from its designed place, before steering turns the hip.
   offset(r, t = this.cycle + (r.part.phase || 0)) {
@@ -368,7 +398,7 @@ export class Zook {
   }
   actuate() {
     for (const b of this.bodies) { // nothing on a Zook moves faster than this, even if a joint jams
-      const { rb } = b, v = b.vel = rb.linvel(), q = Math.hypot(v.x, v.y, v.z); if (q > 9) rb.setLinvel({ x: v.x * 9 / q, y: v.y * 9 / q, z: v.z * 9 / q }, true);
+      const { rb } = b, v = b.vel = rb.linvel(), q = Math.hypot(v.x, v.y, v.z); if (q > 9 && !this.drift) rb.setLinvel({ x: v.x * 9 / q, y: v.y * 9 / q, z: v.z * 9 / q }, true);
       const w = rb.angvel(), k = Math.hypot(w.x, w.y, w.z), m = TUNING.topSpin / k; if (k > TUNING.topSpin) rb.setAngvel({ x: w.x * m, y: w.y * m, z: w.z * m }, true);
     }
     if (this.wait) this.work(); if (this.limp) return;

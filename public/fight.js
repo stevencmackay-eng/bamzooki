@@ -1,10 +1,10 @@
 // The deathmatch: every Zook at once, each steered by its player, on ground that falls away. No page code here.
 // One browser runs a Fight and sends out snapshots. Everyone else only draws them, so this file also packs and unpacks those.
-import { Zook, makeWorld, STEP, WORLD_GROUPS, MAX_REACH, wrap } from './zook.js';
+import { Zook, FOUL, FLIGHT, makeWorld, STEP, WORLD_GROUPS, MAX_REACH, wrap } from './zook.js';
 
 export const RULES = { limit: 150, health: 100, flipped: 12, linger: 3.5 };
 export const KEYS = { go: 1, back: 2, left: 4, right: 8 };
-export const HOLE = 100, ROCK = 101, FLIP = 102; // what else can knock a Zook out, next to the players 0-7. HOLE + 10 + i is "pushed down a hole by i".
+export const HOLE = 100, ROCK = 101, FLIP = 102, FLEW = 103; // what else can knock a Zook out, next to the players 0-7. HOLE + 10 + i is "pushed down a hole by i".
 export const SIDE = 2.6, RINGS = 3, WARN = 3.5, MARK = 1.6; // tile size, tiles from the middle to the edge, seconds of warning for ground and for rocks
 const DEEP = 1, IN = SIDE * Math.sqrt(3) / 2, DROP = 9;
 const ROUND = [[1, 0], [0, 1], [-1, 1], [-1, 0], [0, -1], [1, -1]];
@@ -118,6 +118,7 @@ export class Fight {
     this.world.step(this.events); this.events.drainContactForceEvents(e => this.contact(e)); this.time += STEP;
     // A Zook whose physics comes apart is out at once, before it can spoil anyone else's.
     for (const p of this.players) if (!p.gone && p.zook.bodies.some(b => { const t = b.rb.translation(); return !(Math.abs(t.x + t.y + t.z) < 1e4); })) { if (p.out === null) this.knock(p, FLIP); this.take(p); }
+    for (const p of this.players) if (p.out === null) { p.zook.settle(); if (live && !this.over && p.zook.air > FLIGHT) this.knock(p, FLEW); }
     const up = this.players.filter(p => p.out === null).length;
     if (!this.over && live && (up < Math.min(2, this.players.length) || this.time >= this.limit)) { this.over = true; this.ended = this.time; }
     if (this.over && this.time > this.ended + RULES.linger) this.done = true;
@@ -175,8 +176,8 @@ export function read(buffer) { // throws if it isn't a snapshot
 // Outlasting a Zook is worth two points, as this is the final. If time runs out, the one with more health left is ahead.
 const lasted = r => r.time === null ? 1000 + r.health : r.time;
 export const fightPoints = results => results.map((a, i) => 2 * results.filter((b, j) => j !== i && lasted(a) - lasted(b) > 0.05).length);
-export function describeFight(r) { return r.time === null ? `Still standing, ${r.health} health` : `${r.by === HOLE || r.by >= HOLE + 10 ? 'Fell' : 'Out'} at ${Math.floor(r.time / 60)}:${String(Math.floor(r.time % 60)).padStart(2, '0')}`; }
+export function describeFight(r) { return r.by === FLEW ? FOUL : r.time === null ? `Still standing, ${r.health} health` : `${r.by === HOLE || r.by >= HOLE + 10 ? 'Fell' : 'Out'} at ${Math.floor(r.time / 60)}:${String(Math.floor(r.time % 60)).padStart(2, '0')}`; }
 export function epitaph(names, i, by) {
-  const n = names[i]; if (by === HOLE) return `${n} fell down a hole`; if (by === ROCK) return `${n} was flattened by a rock`; if (by === FLIP) return `${n} toppled over once too often`;
+  const n = names[i]; if (by === FLEW) return `${n} is out: ${FOUL}`; if (by === HOLE) return `${n} fell down a hole`; if (by === ROCK) return `${n} was flattened by a rock`; if (by === FLIP) return `${n} toppled over once too often`;
   if (by >= HOLE + 10) return `${names[by - HOLE - 10]} sent ${n} down a hole`; return `${names[by] ?? 'Someone'} knocked out ${n}`;
 }
