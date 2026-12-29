@@ -6,6 +6,7 @@
 //            move: 'none' | 'one' | 'two', phase 0-1, path: [[forward, up], ...] relative to the tip }
 // The body is the part with no parent; its a and b are the ends of its long axis.
 // 'one' pivots the part where it is attached. 'two' also bends the part it hangs from, like hip and knee.
+// act (optional) is what a part and everything beyond it does on a left click in the deathmatch, see ACTS.
 // Nothing moves the body directly: motors bend the joints and friction at the feet does the rest.
 
 export const STEP = 1 / 120;
@@ -23,7 +24,7 @@ export const cross = (p, q) => [p[1] * q[2] - p[2] * q[1], p[2] * q[0] - p[0] * 
 export const len = p => Math.hypot(...p);
 export const unit = p => { const l = len(p) || 1; return [p[0] / l, p[1] / l, p[2] / l]; };
 const xyz = p => ({ x: p[0], y: p[1], z: p[2] });
-const wrap = a => Math.atan2(Math.sin(a), Math.cos(a));
+export const wrap = a => Math.atan2(Math.sin(a), Math.cos(a));
 const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
 
 // The part's own directions: along (attach to tip), side and front.
@@ -110,6 +111,24 @@ export function pathAt(path, t) {
 }
 export const stepPath = (stride, lift) => [[.5, 0], [.25, 0], [0, 0], [-.25, 0], [-.5, 0], [-.28, 1], [.28, 1]].map(([f, u]) => [f * stride, u * lift]);
 
+// ---------- left-click actions ----------
+// act = { kind, to: [x,y,z] how far a punch goes, axis: 0-2 and angle: what a swing or spin turns about and how far, power 0-1, delay (seconds) }
+// Only the deathmatch uses them. Everywhere else the parts are stuck on as usual, so an action changes nothing there.
+export const ACTS = { punch: 'Punch', swing: 'Swing', spin: 'Spin' };
+export const MAX_ACTS = 8, MAX_REACH = 0.8, SPIN_TIME = 0.9;
+export const newAct = (o = {}) => ({ kind: 'punch', to: [0, 0, 0.35], axis: 0, angle: 1.4, power: 0.6, delay: 0, ...o });
+const AXES = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+// A lower leg moves with the part above it, so an action on it belongs to that part.
+export const actPart = (p, byId) => p.move === 'two' && byId[p.parent]?.parent != null ? byId[p.parent] : p;
+// Where a point of an acting part ends up at k (0 resting, 1 fully out).
+export function acted(p, q, k = 1) {
+  const { act } = p; if (act.kind === 'punch') return add(q, act.to, k);
+  const a = (act.kind === 'spin' ? Math.sign(act.angle || 1) * Math.PI * 2 : act.angle) * k, n = AXES[act.axis], v = sub(q, p.a), c = Math.cos(a), s = Math.sin(a);
+  return add(p.a, add(add(v.map(x => x * c), cross(n, v), s), n, dot(n, v) * (1 - c)));
+}
+// Seconds between clicks. Strong and far-reaching actions take longer to be ready again.
+export const cooldown = parts => Math.max(1.1, ...parts.filter(p => p.act && p.parent != null).map(({ act: a }) => 0.6 + a.power * 1.3 + (a.kind === 'punch' ? len(a.to) * 0.8 : a.kind === 'swing' ? Math.abs(a.angle) * 0.2 : 0.9) + a.delay));
+
 // Works out which joints a moving part needs, or null if it can't move.
 export function rig(part, byId) {
   const parent = byId[part.parent];
@@ -164,7 +183,8 @@ function bend(r, t, swivel) {
 
 export class Zook {
   // heading turns the whole Zook about its origin (radians, 0 faces +z). Zooks in one world need different teams to bump into each other.
-  constructor(R, world, design, x = 0, z = 0, { heading = 0, team = 0 } = {}) {
+  constructor(R, world, design, x = 0, z = 0, { heading = 0, team = 0, actions = false } = {}) {
+    this.team = team; this.go = null; this.acts = []; this.joints = []; this.ready = 0; this.lunge = 0; this.limp = false;
     this.world = world; this.design = design; this.cycle = 0; this.turn = 0; this.walk = 1; this.hover = false; this.fallen = 0;
     const T = TUNING, { parts } = design, byId = this.byId = Object.fromEntries(parts.map(p => [p.id, p]));
     const root = parts.find(p => p.parent == null);
@@ -181,36 +201,49 @@ export class Zook {
       this.limbs.push(r);
     }
     // One rigid body per joint; parts with no joint are stuck to their parent.
-    this.bodies = []; this.partBody = {};
+    this.bodies = []; this.partBody = {}; this.colliders = [];
     const make = origin => { const o = place(origin), rb = world.createRigidBody(R.RigidBodyDesc.dynamic().setTranslation(...o).setRotation(facing).setCanSleep(false).setAngularDamping(0.4)); const b = { rb, origin, pts: [] }; this.bodies.push(b); return b; };
     const connect = (p, q, at, axis) => {
       const j = world.createImpulseJoint(R.JointData.revolute(xyz(sub(at, p.origin)), xyz(sub(at, q.origin)), xyz(axis)), p.rb, q.rb, true);
-      j.configureMotorModel(R.MotorModel.AccelerationBased); return j;
+      j.configureMotorModel(R.MotorModel.AccelerationBased); this.joints.push({ p, q, at, axis, slide: false }); return j;
+    };
+    const slide = (p, q, at, axis) => { const j = world.createImpulseJoint(R.JointData.prismatic(xyz(sub(at, p.origin)), xyz(sub(at, q.origin)), xyz(axis)), p.rb, q.rb, true); this.joints.push({ p, q, at, axis, slide: true }); return j; };
+    // The joint an action moves on. Every part beyond it comes along.
+    const mount = (p, on) => {
+      const { act } = p, b = make(p.a), punch = act.kind === 'punch', far = len(act.to), axis = punch ? unit(act.to) : AXES[act.axis], j = punch ? slide(on, b, p.a, axis) : connect(on, b, p.a, axis);
+      if (punch) j.setLimits(0, far); else if (act.kind === 'swing') j.setLimits(Math.min(0, act.angle), Math.max(0, act.angle));
+      const beyond = q => [q, ...parts.filter(c => c.parent === q.id).flatMap(beyond)], lever = Math.max(0.15, ...beyond(p).map(q => len(sub(q.b, p.a))));
+      this.acts.push({ act, j, link: this.joints.at(-1), body: b, far: punch ? far : act.angle, lever, phase: 'rest', t: 0 }); return b;
     };
     const mid = add(root.a, sub(root.b, root.a), 0.5);
     const visit = p => {
-      const j = joint[p.id]; let b;
+      const j = joint[p.id], acts = actions && p.act && p !== root && j?.role !== 'knee' && this.acts.length < MAX_ACTS; let b;
+      const on = acts ? mount(p, this.partBody[p.parent]) : this.partBody[p.parent];
       if (p === root) b = make(mid);
-      else if (!j) b = this.partBody[p.parent];
+      else if (!j) b = on;
       else if (j.role === 'knee') { b = make(p.a); j.r.knee = connect(this.partBody[p.parent], b, p.a, j.r.n); }
       else {
-        const socket = make(p.a), on = this.partBody[p.parent]; b = make(p.a); socket.socket = true; // nothing to see, so recordings skip it
+        const socket = make(p.a); b = make(p.a); socket.socket = true; // nothing to see, so recordings skip it
+        if (acts) { on.socket = true; on.rb.setAdditionalMassProperties(1.5, xyz([0, 0, 0]), xyz([0.2, 0.2, 0.2]), { x: 0, y: 0, z: 0, w: 1 }, true); }
         const i = T.socketInertia; socket.rb.setAdditionalMassProperties(T.socketMass, xyz([0, 0, 0]), xyz([i, i, i]), { x: 0, y: 0, z: 0, w: 1 }, true);
         j.r.swivel = connect(on, socket, p.a, [0, 1, 0]); j.r.hip = connect(socket, b, p.a, j.r.n);
       }
       this.partBody[p.id] = b;
       const solids = hulls(p), size = len(sub(p.b, p.a)) / 2;
-      const foot = j && (j.role === 'knee' || !j.r.two), mass = clamp(4.19 * size * p.w * p.d * T.density, p === root ? 4 : j ? 0.6 : 0.05, 30);
+      const foot = j && (j.role === 'knee' || !j.r.two), mass = clamp(4.19 * size * p.w * p.d * T.density, p === root ? 4 : acts && !j ? 1.5 : j ? 0.6 : 0.05, 30); this.mass = (this.mass || 0) + mass;
       for (const solid of solids) {
         const pts = solid.flatMap(q => sub(q, b.origin)), shape = R.ColliderDesc.convexHull(new Float32Array(pts)); b.pts.push(...pts);
-        if (shape) world.createCollider(shape.setMass(mass / solids.length).setFriction(foot || this.sticky?.has(p.parent) ? T.grip : 0.5).setCollisionGroups(groups), b.rb);
+        if (!shape) continue; shape.setMass(mass / solids.length).setFriction(foot || (acts && !j) || this.sticky?.has(p.parent) ? T.grip : 0.5).setCollisionGroups(groups);
+        if (actions) shape.setActiveEvents(R.ActiveEvents.CONTACT_FORCE_EVENTS).setContactForceEventThreshold(120);
+        const c = world.createCollider(shape, b.rb); if (actions) this.colliders.push({ handle: c.handle, part: p, body: b });
       }
-      if (foot || this.sticky?.has(p.parent)) (this.sticky ??= new Set()).add(p.id);
+      if (foot || (acts && !j) || this.sticky?.has(p.parent)) (this.sticky ??= new Set()).add(p.id);
       for (const c of parts) if (c.parent === p.id) visit(c);
     };
     visit(root); this.root = this.partBody[root.id]; this.torso = this.root.rb; this.torso.setAngularDamping(T.steadiness);
-    this.mid = mid;
+    this.mid = mid; this.R = R; if (actions) { this.wait = cooldown(parts); for (const a of this.acts) this.hold(a, 0); for (const a of this.acts) a.on = this.under(a.body); }
   }
+  under(b) { const out = new Set([b]); for (const l of this.joints) if (out.has(l.p)) out.add(l.q); return out; } // a body and all that hang from it
   remove() { for (const b of this.bodies) this.world.removeRigidBody(b.rb); }
   position() { return this.torso.translation(); }
   // How far the rearmost point of the whole body has got along z.
@@ -230,11 +263,70 @@ export class Zook {
     this.hover = on; this.hoverY = this.position().y; this.hoverTo = this.base + this.mid[1] + 0.6;
     this.torso.setBodyType(on ? R.RigidBodyType.KinematicPositionBased : R.RigidBodyType.Dynamic, true);
   }
+  // ---------- steering by hand, and actions ----------
+  // go: 1 forward to -1 back. turn: 1 left to -1 right. The legs do the walking. Few leg designs can back up or turn on the spot by themselves,
+  // so while a Zook has its feet down it gets a push for those two. `down` says whether there is ground under it.
+  steer(go, turn, down = true) {
+    this.go = clamp(go, -1, 1); turn = clamp(turn, -1, 1); this.walk = Math.min(1, Math.abs(this.go) + Math.abs(turn));
+    const f = this.forward(), now = Math.atan2(f.x, f.z), y = this.torso.angvel().y, up = this.upright();
+    if (turn || this.aim == null) this.aim = now + turn * 0.35; const off = wrap(this.aim - now); // lets go of the turn: keeps the way it faces
+    this.turn = clamp(turn ? turn * (this.go ? 0.55 : 1) : off * 1.3, -1, 1);
+    if (down && !this.limp && this.limbs.length && up > 0.5 && this.position().y < this.base + this.mid[1] + 0.25) {
+      const size = Math.sqrt(15 / Math.max(this.mass, 8)), want = turn ? turn * 2.3 * size : this.go ? clamp(off * 3, -1.5, 1.5) : 0;
+      this.torso.applyTorqueImpulse({ x: 0, y: clamp(want - y, -2, 2) * this.mass * STEP * 4, z: 0 }, true);
+      const v = this.torso.linvel(), n = Math.hypot(f.x, f.z) || 1, along = (v.x * f.x + v.z * f.z) / n;
+      if (this.go < 0) { const push = clamp(this.go * 0.9 * size - along, -1, 1) * this.mass * STEP * 9; this.torso.applyImpulse({ x: f.x / n * push, y: 0, z: f.z / n * push }, true); }
+    }
+    this.actuate();
+  }
+  // How far a joint has moved: metres along it, or radians round it.
+  measure({ p, q, at, axis, slide }) {
+    const a = p.rb.rotation(), b = q.rb.rotation();
+    if (slide) { const o = add(v3(p.rb.translation()), turned(a, sub(at, p.origin))), e = add(v3(q.rb.translation()), turned(b, sub(at, q.origin))); return dot(sub(e, o), turned(a, axis)); }
+    const x = a.w * b.x - a.x * b.w - a.y * b.z + a.z * b.y, y = a.w * b.y + a.x * b.z - a.y * b.w - a.z * b.x, z = a.w * b.z - a.x * b.y + a.y * b.x - a.z * b.w, w = a.w * b.w + a.x * b.x + a.y * b.y + a.z * b.z;
+    return wrap(2 * Math.atan2(x * axis[0] + y * axis[1] + z * axis[2], w));
+  }
+  hold(a, to) { a.j.configureMotorModel(this.R.MotorModel.AccelerationBased); a.j.configureMotorPosition(to, TUNING.stiffness, TUNING.damping); }
+  // Sets off every action at once. The strength is shared between them, so more actions don't make a stronger Zook.
+  strike() {
+    if (this.ready > 0 || this.limp) return false; this.ready = this.wait;
+    for (const a of this.acts) Object.assign(a, { phase: 'wait', t: a.act.delay });
+    if (!this.acts.length) { // a Zook with no action throws itself forward a little
+      this.lunge = 0.45; const f = this.forward(), n = Math.hypot(f.x, f.z) || 1;
+      for (const { rb } of this.bodies) { const v = rb.linvel(); rb.setLinvel({ x: v.x + f.x / n * 2.6, y: v.y + 1.1, z: v.z + f.z / n * 2.6 }, true); }
+    }
+    return true;
+  }
+  work() {
+    this.ready = Math.max(0, this.ready - STEP); this.lunge = Math.max(0, this.lunge - STEP);
+    const FB = this.R.MotorModel.ForceBased;
+    for (const a of this.acts) {
+      if (a.phase === 'rest') continue; a.t -= STEP; if (a.t > 0 && a.phase !== 'back') continue;
+      const { act, j, far, lever } = a, F = (500 + 2300 * act.power) / Math.sqrt(this.acts.length);
+      if (a.phase === 'wait') {
+        a.phase = 'out'; j.configureMotorModel(FB);
+        if (act.kind === 'punch') { a.t = 0.32; j.configureMotorPosition(far * 1.6, F / far, F / 9); }
+        else if (act.kind === 'swing') { a.t = 0.42; j.configureMotorPosition(far * 1.3, F * lever * 0.6 / Math.abs(far), F * lever * 0.6 / 16); }
+        else { a.t = SPIN_TIME; const w = (7 + 11 * act.power) * Math.sign(far || 1); j.configureMotorVelocity(w, F * lever * 0.5 / Math.abs(w)); }
+      } else if (a.phase === 'out') { a.phase = 'back'; a.from = this.measure(a.link); a.t = 0.4; }
+      if (a.phase === 'back') { this.hold(a, a.from * Math.max(0, a.t) / 0.4); if (a.t <= 0) { a.phase = 'rest'; this.hold(a, 0); } }
+    }
+  }
+  striking(body) { return this.acts.some(a => a.phase === 'out' && a.on.has(body)); }
+  // Knocked out: every joint goes slack.
+  slacken() { this.limp = true; for (const r of this.limbs) for (const j of [r.swivel, r.hip, r.knee]) j?.configureMotorPosition(0, 0, 2); for (const a of this.acts) a.j.configureMotorPosition(0, 0, 2); }
+  // Moves the whole Zook, as it is, to stand level at a spot, facing the same way or `heading`.
+  put(x, z, heading = null, ground = 0) {
+    const p = v3(this.torso.translation()), q = this.torso.rotation(), f = this.forward(), h = heading ?? Math.atan2(f.x, f.z), to = { x: 0, y: Math.sin(h / 2), z: 0, w: Math.cos(h / 2) };
+    const d = times(to, { x: -q.x, y: -q.y, z: -q.z, w: q.w }), at = [x, ground + this.base + this.mid[1] + 0.12, z], none = { x: 0, y: 0, z: 0 };
+    for (const { rb } of this.bodies) { const o = add(at, turned(d, sub(v3(rb.translation()), p))); rb.setTranslation(xyz(o), true); rb.setRotation(times(d, rb.rotation()), true); rb.setLinvel(none, true); rb.setAngvel(none, true); }
+    this.fallen = 0;
+  }
   // Foot offset from its designed place, before steering turns the hip.
   offset(r, t = this.cycle + (r.part.phase || 0)) {
     const [f, u] = pathAt(r.part.path, t), side = Math.sign(Math.round(r.hf[0] * 50 + r.H[0] * 50));
-    const k = clamp(1 - this.turn * side * (this.design.sharp ?? 1.4), -1, 1) * this.walk;
-    return [0, u * this.walk, f * k];
+    const k = this.go === null ? clamp(1 - this.turn * side * (this.design.sharp ?? 1.4), -1, 1) * this.walk : clamp(this.go - this.turn * side * Math.max(0.8, this.design.sharp ?? 1.4), -1, 1);
+    return [0, u * this.walk * (this.go !== null && k < 0 ? 1.4 : 1), f * k];
   }
   drive(target) {
     if (target && !this.hover) {
@@ -248,15 +340,19 @@ export class Zook {
       this.torso.setNextKinematicTranslation({ x: p.x, y: this.hoverY, z: p.z });
       this.torso.setNextKinematicRotation({ x: 0, y: Math.sin(a / 2), z: 0, w: Math.cos(a / 2) });
     }
-    for (const { rb } of this.bodies) { // nothing on a Zook moves faster than this, even if a joint jams
-      const v = rb.linvel(), q = Math.hypot(v.x, v.y, v.z); if (q > 9) rb.setLinvel({ x: v.x * 9 / q, y: v.y * 9 / q, z: v.z * 9 / q }, true);
+    this.actuate();
+  }
+  actuate() {
+    for (const b of this.bodies) { // nothing on a Zook moves faster than this, even if a joint jams
+      const { rb } = b, v = b.vel = rb.linvel(), q = Math.hypot(v.x, v.y, v.z); if (q > 9) rb.setLinvel({ x: v.x * 9 / q, y: v.y * 9 / q, z: v.z * 9 / q }, true);
     }
+    if (this.wait) this.work(); if (this.limp) return;
     this.cycle = (this.cycle + this.design.speed * STEP) % 1;
     const T = TUNING;
     for (const r of this.limbs) {
       const front = clamp((r.H[2] - this.mid[2]) * 4, -1, 1); // front legs aim into the turn, back legs out of it
       // Joints can only turn so fast, so an awkward design stumbles instead of being flung into the air.
-      const now = r.now ??= [0, 0, 0], [s, h, k] = solve(r, this.offset(r), this.turn * 0.5 * front).map((v, i) => now[i] += clamp(wrap(v - now[i]), -T.maxTurn * STEP, T.maxTurn * STEP));
+      const now = r.now ??= [0, 0, 0], [s, h, k] = solve(r, this.offset(r), this.turn * 0.5 * front * (this.go ?? 1)).map((v, i) => now[i] += clamp(wrap(v - now[i]), -T.maxTurn * STEP, T.maxTurn * STEP));
       const kp = r.swivels ? T.spiderStiffness : T.stiffness, kd = r.swivels ? T.spiderDamping : T.damping; // sideways legs carry more leverage
       r.swivel.configureMotorPosition(s, r.swivels ? kp : T.swivelStiffness, r.swivels ? kd : T.swivelDamping);
       r.hip.configureMotorPosition(h, kp, kd); r.knee?.configureMotorPosition(k, kp, kd);
@@ -265,9 +361,13 @@ export class Zook {
   }
 }
 
-export function makeWorld(R) {
+const v3 = p => [p.x, p.y, p.z];
+const turned = (q, p) => { const u = [q.x, q.y, q.z], t = cross(u, p).map(v => v * 2); return add(add(p, t, q.w), cross(u, t)); };
+const times = (a, b) => ({ x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y, y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x, z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w, w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z });
+
+export function makeWorld(R, ground = true) {
   const world = new R.World({ x: 0, y: -9.81, z: 0 });
   world.timestep = STEP; world.integrationParameters.numSolverIterations = TUNING.iterations;
-  world.createCollider(R.ColliderDesc.cuboid(60, 0.5, 60).setTranslation(0, -0.5, 0).setFriction(1).setCollisionGroups(WORLD_GROUPS));
+  if (ground) world.createCollider(R.ColliderDesc.cuboid(60, 0.5, 60).setTranslation(0, -0.5, 0).setFriction(1).setCollisionGroups(WORLD_GROUPS));
   return world;
 }
