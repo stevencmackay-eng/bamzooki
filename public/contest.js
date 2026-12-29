@@ -3,6 +3,7 @@
 // A lane is worked out by itself, along +z from its start line at 0, and only turned into its spoke when it is drawn.
 // Sumo puts two Zooks in one ring, where they can push each other.
 import { Zook, makeWorld, hull, cross, STEP, WORLD_GROUPS } from './zook.js';
+import { describeFight } from './fight.js';
 
 export const MAX_PLAYERS = 8;
 export const EVENTS = {
@@ -11,6 +12,7 @@ export const EVENTS = {
   push: { name: 'Block push', rule: 'First to push the whole block into the middle wins. If nobody does, the closest block wins.', limit: 30, length: 10, block: 1.2 },
   sumo: { name: 'Sumo', rule: 'Push the other Zook out of the ring. After 30 seconds, the Zook nearest the centre wins.', limit: 30, pairs: true },
   tug: { name: 'Tug of war', rule: 'Pull the red flag over the line on your side. After 30 seconds, the side it is on wins.', limit: 30, pairs: true, pull: 3 },
+  fight: { name: 'Deathmatch', rule: 'Last Zook standing wins.', live: true }, // steered by the players, see fight.js. Always the last of a match, so it isn't in ORDER
 };
 export const ORDER = ['sprint', 'hurdles', 'push', 'sumo', 'tug'];
 export const eventsFor = players => ORDER.filter(e => !EVENTS[e].pairs || players % 2 === 0);
@@ -110,6 +112,7 @@ export function pairUp(totals, met = []) {
   const order = totals.map((_, i) => i).sort((a, b) => totals[b] - totals[a] || a - b); return pick(order) || pairUp(totals);
 }
 export function describe(event, r) {
+  if (EVENTS[event].live) return describeFight(r);
   if (EVENTS[event].pull) return r.state === 'won' ? (r.time ? `Won in ${r.time.toFixed(1)} s` : 'Won on distance') : r.state === 'lost' ? (r.time ? 'Pulled over' : 'Lost on distance') : 'Draw';
   if (EVENTS[event].pairs) return r.state === 'won' ? (r.time ? `Won in ${r.time.toFixed(1)} s` : 'Won on position') : r.state === 'lost' ? (r.time ? 'Out of the ring' : 'Lost on position') : 'Draw';
   return r.time ? `${r.time.toFixed(2)} s` : `${r.gap.toFixed(1)} m short${r.state === 'fell' ? ', fell' : ''}`;

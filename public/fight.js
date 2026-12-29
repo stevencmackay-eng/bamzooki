@@ -83,7 +83,7 @@ export class Fight {
       const { rock } = a.rock ? a : b, z = a.rock ? b : a; if (z.rock) return; const p = this.players[z.i], v = rock.vel, w = z.body.vel || v;
       if (p.zook.striking(z.body)) rock.by = z.i; // a rock you hit away is yours
       const speed = Math.hypot(v.x - w.x, v.y - w.y, v.z - w.z), mine = Math.hypot(v.x, v.y, v.z); if (mine < 2.5 || (rock.by === z.i) || rock.hit.get(z.i) > this.time - 1) return;
-      rock.hit.set(z.i, this.time); this.hurt(p, clamp(speed * rock.r * 5, 5, 32), rock.by ?? ROCK); return;
+      rock.hit.set(z.i, this.time); this.hurt(p, clamp(speed * rock.r * 3, 4, 20), rock.by ?? ROCK); return;
     }
     this.blow(a, b, push); this.blow(b, a, push);
   }
@@ -91,9 +91,9 @@ export class Fight {
     const p = this.players[from.i], q = this.players[to.i], v = from.body.vel, w = to.body.vel; if (!v || !w || p.out !== null || q.out !== null) return;
     const o = from.body.rb.translation(), t = to.body.rb.translation(), d = [t.x - o.x, t.y - o.y, t.z - o.z], l = Math.hypot(...d) || 1, act = p.zook.striking(from.body);
     const fast = act ? Math.hypot(v.x - w.x, v.y - w.y, v.z - w.z) : (v.x * d[0] + v.y * d[1] + v.z * d[2]) / l; if (fast < (act ? 0.6 : 0.8)) return;
-    const worth = push * (act ? 0.85 + 0.6 * (from.part.point || 0) : p.zook.lunge ? 0.75 : 0.16);
+    const worth = push * (act ? 0.34 + 0.24 * (from.part.point || 0) : p.zook.lunge ? 0.11 : 0.02);
     // One blow lasts many steps, so it is added up and capped.
-    const key = from.i, h = q.hits.get(key), now = this.time, blow = h && now - h.t < 0.5 ? h : { t: now, sum: 0 }, room = (act ? 34 : 14) - blow.sum, n = Math.min(worth, room); q.hits.set(key, blow);
+    const key = from.i, h = q.hits.get(key), now = this.time, blow = h && now - h.t < 0.5 ? h : { t: now, sum: 0 }, room = (act ? 20 : p.zook.lunge ? 6 : 2) - blow.sum, n = Math.min(worth, room); q.hits.set(key, blow);
     if (n > 0) { blow.sum += n; this.hurt(q, n, from.i); }
   }
   hurt(p, n, by) { if (p.out !== null || this.over || this.time < 0) return; if (by < 8) p.last = { by, t: this.time }; p.health -= n; if (p.health <= 0) this.knock(p, by); }
@@ -107,7 +107,8 @@ export class Fight {
     this.players.forEach((p, i) => {
       if (p.gone) return; const z = p.zook;
       if (p.out !== null) { z.steer(0, 0, false); if (this.time > p.out + 2.5) this.take(p); return; }
-      const q = z.position(); if (!Number.isFinite(q.x + q.y + q.z)) { this.knock(p, FLIP); return this.take(p); }
+      const q = z.position(); if (!Number.isFinite(q.x + q.y + q.z)) { // the physics has come apart: out at once, before it can spoil anyone else's
+        this.knock(p, FLIP); return this.take(p); }
       let go = 0, turn = 0; if (live) { if (p.auto) [go, turn] = this.think(p, i); else { go = !!(p.keys & KEYS.go) - !!(p.keys & KEYS.back); turn = !!(p.keys & KEYS.left) - !!(p.keys & KEYS.right); } }
       p.want -= STEP; if (live && p.want > 0 && z.strike()) p.want = 0;
       z.steer(go, turn, this.ground(q.x, q.z));
