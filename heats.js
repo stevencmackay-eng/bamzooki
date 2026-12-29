@@ -6,18 +6,18 @@ import { promisify } from 'node:util';
 import { inflateRaw } from 'node:zlib';
 import { Worker } from 'node:worker_threads';
 import { EVENTS, FPS } from './public/contest.js';
-const inflate = promisify(inflateRaw), STATES = ['done', 'fell', 'stuck', 'late', 'won', 'lost', 'draw'];
+const inflate = promisify(inflateRaw), STATES = ['done', 'fell', 'stuck', 'late', 'won', 'lost', 'draw', 'broke'];
 
 export async function check(event, count, heat, data) { // keeps only a well-formed recording, or throws
   const { limit } = EVENTS[event], num = (v, lo, hi) => { if (typeof v !== 'number' || !(v >= lo && v <= hi)) throw new Error('Bad heat'); return v; };
   const bodies = num(heat.bodies, 1, 1000), row = bodies * 14; if (!Number.isInteger(bodies) || !Array.isArray(heat.results) || heat.results.length !== count) throw new Error('Bad heat');
-  const results = heat.results.map(r => { if (!STATES.includes(r.state)) throw new Error('Bad heat'); return { state: r.state, gap: num(r.gap, 0, 400), time: r.time === null ? null : num(r.time, 0.01, limit + 1) }; });
+  const results = heat.results.map(r => { if (!STATES.includes(r.state)) throw new Error('Bad heat'); return { state: r.state, gap: num(r.gap, 0, 400), time: r.time === null ? null : num(r.time, 0.001, limit + 1), ...(EVENTS[event].block && { dist: num(r.dist, 0, 400) }) }; });
   if (!Array.isArray(heat.marks) || heat.marks.length > (limit + 3) * 10) throw new Error('Bad heat');
   const size = (await inflate(data, { maxOutputLength: Math.ceil(row * (limit + 3) * FPS) })).length; if (!size || size % row) throw new Error('Bad heat');
   return { event, bodies, results, marks: heat.marks.map(v => num(v, -40000, 40000)), time: num(heat.time, 0, limit + 1), data: Buffer.from(data).toString('base64') };
 }
 
-export function heats({ patience = 10e3, local = true } = {}) { // patience: how long a browser gets
+export function heats({ patience = 20e3, local = true } = {}) { // patience: how long a browser gets
   const jobs = new Map(); let worker, busy = null, stopped = false; const queue = [];
   const finish = (job, heat) => { if (!jobs.delete(job.id)) return false; clearTimeout(job.timer); job.done(heat); return true; };
   const boot = () => {

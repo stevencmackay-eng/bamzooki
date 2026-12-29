@@ -107,7 +107,7 @@ export class Fight {
     this.players.forEach((p, i) => {
       if (p.gone) return; const z = p.zook;
       if (p.out !== null) { z.steer(0, 0, false); if (this.time > p.out + 2.5) this.take(p); return; }
-      const q = z.position(); if (!Number.isFinite(q.x + q.y + q.z)) { // the physics has come apart: out at once, before it can spoil anyone else's
+      const q = z.position(); if (z.broken()) { // the physics has come apart: out at once, before it can spoil anyone else's
         this.knock(p, FLIP); return this.take(p); }
       let go = 0, turn = 0; if (live) { if (p.auto) [go, turn] = this.think(p, i); else { go = !!(p.keys & KEYS.go) - !!(p.keys & KEYS.back); turn = !!(p.keys & KEYS.left) - !!(p.keys & KEYS.right); } }
       p.want -= STEP; if (live && p.want > 0 && z.strike()) p.want = 0;
