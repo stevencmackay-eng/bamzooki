@@ -1,6 +1,7 @@
 // Designs that used to break the physics or the scores.
 import test from 'node:test';import assert from 'node:assert/strict';import R from '@dimforge/rapier3d-compat';
 import { Contest, EVENTS, beats, describe, points, record } from '../public/contest.js';import { STARTERS, newPart, body } from '../public/designs.js';import * as E from '../public/edit.js';import { check } from '../heats.js';import { pack } from '../public/contest.js';
+import { strength } from '../public/zook.js';
 import { Fight, FLEW, describeFight, epitaph } from '../public/fight.js';
 await R.init();
 const limb = (path, v = [0, -0.3, 0]) => E.clean({ name: 'x', speed: 2, parts: [body(0.3, 0.2, 0.4), newPart({ id: 2, parent: 1, a: [0, 0, 0.2], b: [v[0], v[1], 0.2 + v[2]], move: 'one', path })] });
@@ -52,4 +53,13 @@ test('thrashing limbs cannot hold a Zook in the air, and walking is not mistaken
 test('the deathmatch has the same rule', () => {
   const f = new Fight(R, [STARTERS.scuttler(), STARTERS.strider(), STARTERS.spindle()], { delay: 0, random: () => 0.5 }), z = f.players[0].zook; z.touching = () => 0; z.tied = true;
   while (f.players[0].out === null && f.time < 7) f.step(); const [r] = f.results(); assert.equal(r.by, FLEW); assert.ok(r.time > 4.9 && r.time < 5.1); assert.equal(describeFight(r), 'Bad faith tactics detected'); assert.match(epitaph(['A'], 0, r.by), /Bad faith tactics detected/); assert.equal(f.players[1].out, null); f.free();
+});
+
+test('faster legs push less hard, and ordinary ones keep their full strength', () => {
+  for (const k in STARTERS) { const d = STARTERS[k](); for (const p of d.parts) if (p.path && p.move !== 'none') assert.equal(strength(p, d.speed), 1, k); }
+  const at = f => { const d = STARTERS.spindle(); d.speed = f; return E.clean(d); }, leg = at(2).parts.find(p => p.move !== 'none' && p.path), long = { ...leg, path: leg.path.map(([f, u]) => [f * 2, u * 2]) };
+  assert.ok(strength(leg, 4) < 0.6); assert.ok(strength(leg, 4) < strength(leg, 3)); assert.ok(Math.abs(strength(long, 2) - strength(leg, 4)) < 1e-9, 'long steps are as fast as quick ones');
+  // Pushing a block that is far too heavy to get moving, so that only force counts.
+  const force = d => { const c = new Contest(R, 'push', [d]), b = c.players[0].block, s = b.collider(0); s.setMass(3000); s.setFriction(0); s.setFrictionCombineRule(R.CoefficientCombineRule.Min); while (!c.over) c.step(); const v = b.linvel().z; c.free(); return v; };
+  const sum = f => [0.98, 1, 1.02].reduce((n, k) => n + force(at(f * k)), 0); assert.ok(sum(4) < sum(2) * 0.7);
 });
