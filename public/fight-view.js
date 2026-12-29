@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { sub, add, MAX_REACH } from './zook.js';
 import { TILES, WALLS, WALL, SIDE, KEYS, MARK, RULES, read, skeleton, places, epitaph, describeFight } from './fight.js';
 import { COLOURS } from './arena.js';
+import { titleOf } from './contest.js';
 
 const $ = id => document.getElementById(id), el = (tag, text = '', cls = '') => { const e = document.createElement(tag); e.textContent = text; e.className = cls; return e; };
 const CODES = { KeyW: 'go', ArrowUp: 'go', KeyS: 'back', ArrowDown: 'back', KeyA: 'left', ArrowLeft: 'left', KeyD: 'right', ArrowRight: 'right' };
@@ -36,7 +37,7 @@ export function makeFight({ R, scene, camera, orbit, canvas, floor, shape, mater
     });
     now = { m, me, source, zooks, snaps: [], lead: null, keys: 0, clicks: 0, sent: 0, view: null, zoom: 1, out: new Set(), feed: 0, over: false, free: false };
     for (const t of tiles) { t.fell = null; t.g.visible = true; t.g.position.y = 0; t.cracks.visible = false; t.top.color.copy(t.base); }
-    $('stage').hidden = $('tags').hidden = $('board').hidden = false; $('vital').hidden = me < 0; $('watch').hidden = true; $('stage').classList.add('brawl'); $('event').textContent = 'Deathmatch'; $('banner').textContent = 'Last Zook standing wins. Watch for falling rocks and cracked ground.';
+    $('stage').hidden = $('tags').hidden = $('board').hidden = false; $('vital').hidden = me < 0; $('watch').hidden = true; $('stage').classList.add('brawl'); $('event').textContent = titleOf({ ...m, event: 'fight' }); $('banner').textContent = 'Last Zook standing wins. Watch for falling rocks and cracked ground.';
     now.tags = m.names.map((n, i) => { const t = el('div', n, 'tag'), bar = el('i', '', 'life'); t.style.borderColor = bar.style.background = COLOURS[i % 8]; t.append(bar); return t; }); $('tags').replaceChildren(...now.tags);
     now.rows = m.names.map((n, i) => { const r = el('p', '', i === me ? 'me' : ''), dot = el('i'); dot.style.background = COLOURS[i % 8]; r.append(dot, el('span', n), el('b', '100')); return r; }); $('board').replaceChildren(...now.rows);
     Object.assign(orbit, { maxDistance: 70 }); orbit.enabled = me < 0; scene.fog.near = 45; scene.fog.far = 90; pose(null); if (me >= 0) chase(1); else overview();

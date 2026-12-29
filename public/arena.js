@@ -2,7 +2,7 @@
 // `kit` comes from the builder: { R, scene, camera, orbit, canvas, floor, shape(mesh, part), material(part, selected), adopt(design) }.
 import * as THREE from 'three';
 import { sub } from './zook.js';
-import { Contest, EVENTS, MIDDLE, HURDLE, BLOCK, FPS, MARKS, describe, sumoRing, unpack, visible } from './contest.js';
+import { Contest, EVENTS, MIDDLE, HURDLE, BLOCK, FPS, MARKS, describe, sumoRing, titleOf, unpack, visible } from './contest.js';
 
 export const COLOURS = ['#ff5a36', '#19a7a0', '#ffb300', '#5a2bb8', '#ff6fb1', '#2467e8', '#6aa800', '#8a5a34']; // one for each player
 const $ = id => document.getElementById(id), up = new THREE.Vector3(0, 1, 0);
@@ -87,7 +87,7 @@ export function makeArena({ R, scene, camera, orbit, canvas, floor, shape, mater
     if (show.latest !== mine) return; stage(m.event, m.designs, m.heats.map(h => h.who));
     heats.forEach((h, k) => { const d = data[k]; Object.assign(h, { marks: m.heats[k].marks, time: m.heats[k].time, data: d && m.heats[k].bodies === h.actors.length ? d : null }); if (h.data) h.last = h.data.length / 7 / h.actors.length - 1; });
     showing = { ...m, me, clock }; document.body.classList.add('show'); $('stage').hidden = tags.hidden = board.hidden = false; $('watch').hidden = m.names.length < 2 || me < 0;
-    $('event').textContent = EVENTS[m.event].name; $('banner').textContent = EVENTS[m.event].rule;
+    $('event').textContent = titleOf(m); $('banner').textContent = EVENTS[m.event].rule;
     showing.tags = m.names.map((n, i) => { const t = el('div', n, 'tag'); t.style.borderColor = COLOURS[i % 8]; return t; }); tags.replaceChildren(...showing.tags);
     showing.rows = m.names.map((n, i) => { const r = el('p', '', i === me ? 'me' : ''), dot = el('i'); dot.style.background = COLOURS[i % 8]; r.append(dot, el('span', n), el('b')); return r; });
     Object.assign(orbit, { maxDistance: 70 }); scene.fog.near = 45; scene.fog.far = 75; at.reach = at.extent + 1.6; watch(EVENTS[m.event].pairs || me < 0 ? 'all' : view, true); order(m.names.map((_, i) => i));
