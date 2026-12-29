@@ -34,7 +34,7 @@ npm test
 | `heats.js` | Hands heats out to players' browsers and checks what comes back |
 | `sim-worker.js` | Works out a heat on the server when no browser can |
 
-Races are laid out like spokes that meet in the middle, one Zook to a spoke, and the whole body has to cross the line. An even number of players adds one-on-one sumo and tug of war. A contest is made of heats: one Zook by itself in a race, or a pair in sumo and tug of war. The free server is slow, so each heat goes to one player's browser, not its own builder's where possible, and everyone watches the recording it sends back. If a browser takes too long the heat goes to another, and then to the server.
+Sprint and hurdles are laid out like spokes that meet in the middle, one Zook to a spoke, and the whole body has to cross the line. The block push has lanes side by side: whoever pushes furthest in ten seconds wins. A Zook that breaks the physics is out of the contest on the spot. An even number of players adds one-on-one sumo and tug of war. A contest is made of heats: one Zook by itself in a race, or a pair in sumo and tug of war. The free server is slow, so each heat goes to one player's browser, not its own builder's where possible, and everyone watches the recording it sends back. If a browser takes too long the heat goes to another, and then to the server.
 
 Matches are kept in memory, so restarting the server ends them. That includes every push to `main`, which Render puts live by itself: check that `/status` shows no matches first.
 

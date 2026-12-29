@@ -52,7 +52,7 @@ test('three players have no pair contests, and time runs out for one who sends n
     a.send({ type: 'leave' }); await b.next(m => phase('over')(m) && m.you === m.host, b.got.length - 1); } finally { await s.stop(); } });
 
 test('pictures reach everyone in the match, and go when it ends', async () => {
-  const s = await start({ speed: 25 }); const get = p => new Promise(r => http.get({ port: s.port, path: p }, x => { const b = []; x.on('data', d => b.push(d)); x.on('end', () => r([x.statusCode, x.headers['content-type'], Buffer.concat(b)])); }));
+  const s = await start({ speed: 25, patience: 200 }); const get = p => new Promise(r => http.get({ port: s.port, path: p }, x => { const b = []; x.on('data', d => b.push(d)); x.on('end', () => r([x.statusCode, x.headers['content-type'], Buffer.concat(b)])); }));
   try {
     const a = player(s.port), b = player(s.port); await Promise.all([a.open, b.open]);
     a.send({ type: 'create', minutes: 3 }); const seat = await a.next(m => m.type === 'seat'); b.send({ type: 'join', code: seat.code }); await a.next(phase('lobby')); a.send({ type: 'start' }); await a.next(phase('build'));
@@ -82,7 +82,7 @@ test('heats sent in by browsers are checked', async () => {
 });
 
 test('scores', () => { const r = (time, gap = 0) => ({ time, gap });
-  assert.deepEqual(points('sprint', [r(5), r(6), r(null, 3), r(null, 3.02)]), [3, 2, 0, 0]); assert.ok(beats('push', r(null, 1), r(null, 2))); assert.ok(!beats('sprint', r(5), r(5)));
+  assert.deepEqual(points('sprint', [r(5), r(6), r(null, 3), r(null, 3.02)]), [3, 2, 0, 0]); assert.ok(beats('hurdles', r(null, 1), r(null, 2))); assert.ok(!beats('sprint', r(5), r(5)));
   assert.deepEqual(points('sumo', [{ state: 'won' }, { state: 'lost' }, { state: 'draw' }, { state: 'draw' }]), [2, 0, 0, 0]); assert.deepEqual(pairUp([1, 5, 3, 5]), [[1, 3], [2, 0]]);
   assert.deepEqual(pairUp([4, 3, 2, 1], [[0, 1], [2, 3]]), [[0, 2], [1, 3]]); assert.deepEqual(pairUp([1, 0], [[0, 1]]), [[0, 1]]); assert.equal(eventsFor(8).length, 5); assert.equal(eventsFor(7).length, 3); });
 

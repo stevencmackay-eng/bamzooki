@@ -14,7 +14,7 @@ export const WORLD_GROUPS = (WORLD << 16) | 0xffff;
 const zookGroups = team => { const me = 2 << team; return (me << 16) | (0xffff & ~me); }; // a Zook's own parts pass through each other, but not through another team's
 
 // Motor strength. Softer legs sag; much stiffer ones make four-legged Zooks topple.
-export const TUNING = { stiffness: 60000, damping: 500, spiderStiffness: 200000, spiderDamping: 900, swivelStiffness: 3000, swivelDamping: 100, socketMass: 1.5, socketInertia: 0.2, grip: 1.4, density: 42, steadiness: 8, iterations: 16, maxTurn: 25 };
+export const TUNING = { stiffness: 60000, damping: 500, spiderStiffness: 200000, spiderDamping: 900, swivelStiffness: 3000, swivelDamping: 100, socketMass: 1.5, socketInertia: 0.2, grip: 1.4, density: 42, steadiness: 8, iterations: 16, maxTurn: 25, furthest: 2.96, topSpin: 80, solids: 16, limbSolids: 4 };
 
 export const add = (p, q, k = 1) => [p[0] + q[0] * k, p[1] + q[1] * k, p[2] + q[2] * k];
 export const sub = (p, q) => add(p, q, -1);
@@ -162,6 +162,22 @@ function bend(r, t, swivel) {
   return [swivel, hip, wrap(s - r.a2 - hip)];
 }
 
+// A body with a great many solids stuck to it would make a contest take minutes to work out. Past `most`, the ones that sit closest
+// together are joined into one solid, which looks the same from outside when they overlap. Returns the joined ones; the solids they
+// replace are marked gone, all but the first, whose place they take (`from`).
+function crowded(list, most) {
+  if (list.length <= most) return [];
+  const box = s => { const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity]; s.pts.forEach((v, i) => { lo[i % 3] = Math.min(lo[i % 3], v); hi[i % 3] = Math.max(hi[i % 3], v); }); return { ...s, from: s, all: [s], lo, hi }; };
+  const size = (a, b) => [0, 1, 2].reduce((v, i) => v * (Math.max(a.hi[i], b.hi[i]) - Math.min(a.lo[i], b.lo[i])), 1), left = list.map(box);
+  while (left.length > most) {
+    let best = null, cost = Infinity;
+    for (let i = 0; i < left.length; i++) for (let j = i + 1; j < left.length; j++) { const a = left[i], b = left[j], c = size(a, b) - Math.max(size(a, a), size(b, b)) + (a.grip === b.grip ? 0 : 1e3); if (c < cost) { cost = c; best = [i, j]; } }
+    const [b] = left.splice(best[1], 1), a = left[best[0]];
+    a.all.push(...b.all); a.mass += b.mass; a.grip = Math.max(a.grip, b.grip); a.lo = a.lo.map((v, i) => Math.min(v, b.lo[i])); a.hi = a.hi.map((v, i) => Math.max(v, b.hi[i]));
+  }
+  return left.filter(s => s.all.length > 1).map(s => { for (const q of s.all) if (q !== s.from) q.gone = true; return { b: s.b, from: s.from, mass: s.mass, grip: s.grip, pts: s.all.flatMap(q => q.pts) }; });
+}
+
 export class Zook {
   // heading turns the whole Zook about its origin (radians, 0 faces +z). Zooks in one world need different teams to bump into each other.
   constructor(R, world, design, x = 0, z = 0, { heading = 0, team = 0 } = {}) {
@@ -188,6 +204,7 @@ export class Zook {
       j.configureMotorModel(R.MotorModel.AccelerationBased); return j;
     };
     const mid = add(root.a, sub(root.b, root.a), 0.5);
+    const made = []; // the solids to build, in order
     const visit = p => {
       const j = joint[p.id]; let b;
       if (p === root) b = make(mid);
@@ -202,17 +219,22 @@ export class Zook {
       const solids = hulls(p), size = len(sub(p.b, p.a)) / 2;
       const foot = j && (j.role === 'knee' || !j.r.two), mass = clamp(4.19 * size * p.w * p.d * T.density, p === root ? 4 : j ? 0.6 : 0.05, 30);
       for (const solid of solids) {
-        const pts = solid.flatMap(q => sub(q, b.origin)), shape = R.ColliderDesc.convexHull(new Float32Array(pts)); b.pts.push(...pts);
-        if (shape) world.createCollider(shape.setMass(mass / solids.length).setFriction(foot || this.sticky?.has(p.parent) ? T.grip : 0.5).setCollisionGroups(groups), b.rb);
+        const pts = solid.flatMap(q => sub(q, b.origin)); b.pts.push(...pts);
+        made.push({ b, pts, mass: mass / solids.length, grip: foot || this.sticky?.has(p.parent) ? T.grip : 0.5 });
       }
       if (foot || this.sticky?.has(p.parent)) (this.sticky ??= new Set()).add(p.id);
       for (const c of parts) if (c.parent === p.id) visit(c);
     };
-    visit(root); this.root = this.partBody[root.id]; this.torso = this.root.rb; this.torso.setAngularDamping(T.steadiness);
+    visit(root); this.root = this.partBody[root.id];
+    for (const s of this.bodies.flatMap(b => crowded(made.filter(s => s.b === b), b === this.root ? T.solids : T.limbSolids))) made.splice(made.indexOf(s.from), 1, s); // see crowded()
+    for (const s of made) { if (s.gone) continue; const shape = R.ColliderDesc.convexHull(new Float32Array(s.pts)); if (shape) world.createCollider(shape.setMass(s.mass).setFriction(s.grip).setCollisionGroups(groups), s.b.rb); }
+    this.torso = this.root.rb; this.torso.setAngularDamping(T.steadiness);
     this.mid = mid;
   }
   remove() { for (const b of this.bodies) this.world.removeRigidBody(b.rb); }
   position() { return this.torso.translation(); }
+  // True once the physics has failed for this Zook and a part of it is nowhere. It is out of any contest from then on.
+  broken() { return this.bodies.some(({ rb }) => { const t = rb.translation(), q = rb.rotation(); return !Number.isFinite(t.x + t.y + t.z + q.x + q.y + q.z + q.w); }); }
   // How far the rearmost point of the whole body has got along z.
   tail() {
     let m = Infinity;
@@ -250,13 +272,16 @@ export class Zook {
     }
     for (const { rb } of this.bodies) { // nothing on a Zook moves faster than this, even if a joint jams
       const v = rb.linvel(), q = Math.hypot(v.x, v.y, v.z); if (q > 9) rb.setLinvel({ x: v.x * 9 / q, y: v.y * 9 / q, z: v.z * 9 / q }, true);
+      const w = rb.angvel(), k = Math.hypot(w.x, w.y, w.z), m = TUNING.topSpin / k; if (k > TUNING.topSpin) rb.setAngvel({ x: w.x * m, y: w.y * m, z: w.z * m }, true);
     }
     this.cycle = (this.cycle + this.design.speed * STEP) % 1;
     const T = TUNING;
     for (const r of this.limbs) {
       const front = clamp((r.H[2] - this.mid[2]) * 4, -1, 1); // front legs aim into the turn, back legs out of it
+      // No joint is ever asked to turn past `furthest` (170 degrees) either way. The physics can't tell one side of half a turn from the
+      // other, and would spin the limb without end. A path that goes all the way round swings back instead.
       // Joints can only turn so fast, so an awkward design stumbles instead of being flung into the air.
-      const now = r.now ??= [0, 0, 0], [s, h, k] = solve(r, this.offset(r), this.turn * 0.5 * front).map((v, i) => now[i] += clamp(wrap(v - now[i]), -T.maxTurn * STEP, T.maxTurn * STEP));
+      const now = r.now ??= [0, 0, 0], [s, h, k] = solve(r, this.offset(r), this.turn * 0.5 * front).map((v, i) => now[i] += clamp(clamp(v, -T.furthest, T.furthest) - now[i], -T.maxTurn * STEP, T.maxTurn * STEP));
       const kp = r.swivels ? T.spiderStiffness : T.stiffness, kd = r.swivels ? T.spiderDamping : T.damping; // sideways legs carry more leverage
       r.swivel.configureMotorPosition(s, r.swivels ? kp : T.swivelStiffness, r.swivels ? kd : T.swivelDamping);
       r.hip.configureMotorPosition(h, kp, kd); r.knee?.configureMotorPosition(k, kp, kd);

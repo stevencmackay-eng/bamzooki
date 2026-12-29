@@ -151,7 +151,7 @@ export function clean(raw) {
     if (by.size !== parts.length || parts.filter(p => p.parent == null).length !== 1) return null;
     for (const p of parts) {
       let q = p, n = 0; while (q.parent != null) { q = by.get(q.parent); if (!q || ++n > MAX_PARTS) return null; }
-      if (p.twin && by.get(p.twin)?.twin !== p.id) delete p.twin;
+      if (p.twin && (p.twin === p.id || by.get(p.twin)?.twin !== p.id)) delete p.twin;
     }
     if (parts.length > OLD_MAX) { let n = 0; for (const p of parts) if (p.move !== 'none' && ++n > MAX_MOVING) p.move = 'none'; }
     const images = {}, keys = pictureKeys({ parts });
