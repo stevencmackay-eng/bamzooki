@@ -46,6 +46,17 @@ export function makeArena({ R, scene, camera, orbit, canvas, floor, shape, mater
         const contest = new Contest(R, event, [designs[i]]); heats.push({ who: [i], contest, host: lane, turn, actors: actors(contest, lane) });
       });
       at.extent = far;
+    } else if (EVENTS[event].pull) { // lanes side by side, each with a line either side of the middle
+      root.position.set(0, 0, 0); const pull = EVENTS[event].pull, set = who.map(w => new Contest(R, event, w.map(i => designs[i]))), across = n > 2 && n % 2 === 0 ? 2 : 1, rows = Math.ceil(n / across);
+      const long = Math.max(...set.map(c => Math.max(...c.players.map(p => Math.abs(p.zook.position().z))))) + pull + 1.5, wide = 3.6;
+      who.forEach((w, k) => {
+        const contest = set[k], host = new THREE.Group(); host.position.set(((across - 1) / 2 - k % across) * (long * 2 + 1), 0, ((rows - 1) / 2 - Math.floor(k / across)) * (wide + 0.6)); host.rotation.y = practice ? 0 : Math.PI / 2; root.add(host);
+        const strip = (l, z, m, y) => { const o = own(new THREE.PlaneGeometry(wide, l), m, host); o.rotation.x = -Math.PI / 2; o.position.set(0, y, z); };
+        w.forEach((i, j) => { const s = j ? -1 : 1, c = COLOURS[i % 8]; strip(long, s * long / 2, flat(c, 0.16), 0.004); strip(0.16, s * pull, flat(c, 1, 3), 0.008); }); strip(0.06, 0, flat('#5a2bb8', 1, 3), 0.008);
+        const rope = own(ropeGeo.clone(), ropeMat, host), flag = own(flagGeo.clone(), flagMat, host); rope.castShadow = flag.castShadow = true;
+        heats.push({ who: w, contest, host, radius: long, turn: 0, actors: actors(contest, host), rope, flag });
+      });
+      at.extent = Math.max(across * (long + 0.5), rows * (wide + 0.6) / 2 + 1); tie();
     } else {
       root.position.set(0, 0, 0); const rings = who.map(w => sumoRing(w.map(i => designs[i]))), gap = Math.max(...rings.map(r => r.radius)) * 2 + 1.6, across = n === 1 ? 1 : n === 3 ? 3 : 2, rows = Math.ceil(n / across);
       who.forEach((w, k) => {
@@ -59,7 +70,15 @@ export function makeArena({ R, scene, camera, orbit, canvas, floor, shape, mater
     floor.position.y = 0; root.updateMatrixWorld(true); return heats[0].contest;
   }
   function clear() { root.traverse(o => { if (o.userData.own) o.geometry.dispose(); }); root.clear(); for (const h of heats) h.contest.free(); heats = []; at.span = 6; }
-  const follow = () => { for (const h of heats) for (const { g, rb } of h.actors) { g.position.copy(rb.translation()); g.quaternion.copy(rb.rotation()); } };
+  const ropeGeo = new THREE.CylinderGeometry(0.035, 0.035, 1, 8), flagGeo = new THREE.SphereGeometry(0.15, 16, 12), ropeMat = mat('#c79a5b'), flagMat = mat('#ff2a1a');
+  const e1 = new THREE.Vector3(), e2 = new THREE.Vector3(), e3 = new THREE.Vector3();
+  function tie() { // stretches each rope between the two Zooks, from wherever their bodies are drawn
+    for (const h of heats) if (h.rope) {
+      const [a, b] = h.contest.players.map((p, j) => { const { g } = h.actors.find(q => q.rb === p.zook.torso); return (j ? e2 : e1).set(...h.contest.rope.hooks[j]).applyQuaternion(g.quaternion).add(g.position); });
+      h.flag.position.addVectors(a, b).multiplyScalar(0.5); h.rope.position.copy(h.flag.position); h.rope.scale.y = a.distanceTo(b); h.rope.quaternion.setFromUnitVectors(up, e3.subVectors(a, b).normalize());
+    }
+  }
+  const follow = () => { for (const h of heats) for (const { g, rb } of h.actors) { g.position.copy(rb.translation()); g.quaternion.copy(rb.rotation()); } tie(); };
 
   // ---------- watching a match ----------
   const tags = $('tags'), board = $('board'), el = (tag, text = '', cls = '') => { const e = document.createElement(tag); e.textContent = text; e.className = cls; return e; };
@@ -71,7 +90,7 @@ export function makeArena({ R, scene, camera, orbit, canvas, floor, shape, mater
     $('event').textContent = EVENTS[m.event].name; $('banner').textContent = EVENTS[m.event].rule;
     showing.tags = m.names.map((n, i) => { const t = el('div', n, 'tag'); t.style.borderColor = COLOURS[i % 8]; return t; }); tags.replaceChildren(...showing.tags);
     showing.rows = m.names.map((n, i) => { const r = el('p', '', i === me ? 'me' : ''), dot = el('i'); dot.style.background = COLOURS[i % 8]; r.append(dot, el('span', n), el('b')); return r; });
-    Object.assign(orbit, { maxDistance: 70 }); scene.fog.near = 45; scene.fog.far = 75; at.reach = at.extent + 1.6; watch(m.event === 'sumo' || me < 0 ? 'all' : view, true); order(m.names.map((_, i) => i));
+    Object.assign(orbit, { maxDistance: 70 }); scene.fog.near = 45; scene.fog.far = 75; at.reach = at.extent + 1.6; watch(EVENTS[m.event].pairs || me < 0 ? 'all' : view, true); order(m.names.map((_, i) => i));
   }
   const order = list => { const key = list.join(); if (showing.order !== key) { showing.order = key; board.replaceChildren(...list.map(i => showing.rows[i])); } };
   const qa = new THREE.Quaternion(), qb = new THREE.Quaternion(), v = new THREE.Vector3(), spot = [];
@@ -88,19 +107,20 @@ export function makeArena({ R, scene, camera, orbit, canvas, floor, shape, mater
       h.host.updateMatrixWorld(true); let first = 0;
       h.contest.players.forEach((p, j) => { const q = spot[h.who[j]] ??= new THREE.Vector3(); h.actors[first].g.getWorldPosition(q); reach = Math.max(reach, Math.hypot(q.x, q.z)); first += p.zook.bodies.filter(b => !b.socket).length + (p.block ? 1 : 0); });
     }
-    const end = t > s.time + 0.4, c = $('count'), n = Math.ceil(-t); c.hidden = !(t < 0.8 && n <= 3); c.textContent = n > 0 ? n : 'Go!';
+    tie(); const end = t > s.time + 0.4, c = $('count'), n = Math.ceil(-t); c.hidden = !(t < 0.8 && n <= 3); c.textContent = n > 0 ? n : 'Go!';
     if (end && !s.told) { s.told = true; $('banner').textContent = verdict(s); }
     // The table on the left: who is ahead right now, then the points.
-    const gap = [], shut = [];
+    const gap = [], shut = [], lead = [];
+    for (const h of heats) if (h.rope) { h.who.forEach((i, j) => { lead[i] = h.flag.position.z * (j ? -1 : 1); }); }
     for (const h of heats) h.who.forEach(i => { const r = s.results[i]; shut[i] = end || t >= h.time; gap[i] = shut[i] ? (r.time && !sumo ? r.time - 1e6 : r.gap) : (h.marks[Math.min(Math.floor(Math.max(0, t) * MARKS), h.marks.length - 1)] ?? 0) / 100; });
-    names.forEach((_, i) => { const text = shut[i] ? describe(s.event, s.results[i]) + (end && s.points[i] ? ` +${s.points[i]}` : '') : sumo ? '' : `${gap[i].toFixed(1)} m to go`, b = s.rows[i].lastChild; if (b.textContent !== text) b.textContent = text; });
+    names.forEach((_, i) => { const text = shut[i] ? describe(s.event, s.results[i]) + (end && s.points[i] ? ` +${s.points[i]}` : '') : EVENTS[s.event].pull ? (lead[i] >= 0.05 ? `${lead[i].toFixed(1)} m ahead` : '') : sumo ? '' : `${gap[i].toFixed(1)} m to go`, b = s.rows[i].lastChild; if (b.textContent !== text) b.textContent = text; });
     order(sumo ? heats.flatMap(h => h.who) : names.map((_, i) => i).sort((a, b) => gap[a] - gap[b] || a - b));
     aim(sumo ? at.extent : reach); label(); return showing;
   }
   function verdict(s) {
     const top = Math.max(...s.points), won = s.names.filter((_, i) => s.points[i] === top && top > 0);
     if (!won.length) return 'Nothing between them. No points this time.';
-    if (EVENTS[s.event].pairs) return won.length === 1 ? `${won[0]} wins the sumo!` : `Sumo wins for ${won.slice(0, -1).join(', ')} and ${won.at(-1)}.`;
+    if (EVENTS[s.event].pairs) return won.length === 1 ? `${won[0]} wins the ${EVENTS[s.event].name.toLowerCase()}!` : `${EVENTS[s.event].name} wins for ${won.slice(0, -1).join(', ')} and ${won.at(-1)}.`;
     return won.length === 1 ? `${won[0]} wins the ${EVENTS[s.event].name.toLowerCase()}!` : `${won.slice(0, -1).join(', ')} and ${won.at(-1)} share first place.`;
   }
   function label() { // names above the Zooks, moved apart where they would cover each other

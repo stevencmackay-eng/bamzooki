@@ -53,7 +53,7 @@ export function matches(game) {
   function invited(c) { $('code-in').value = c; $('home').classList.toggle('invited', !!c); $('intro').textContent = c ? 'You’ve been invited to a match. Say who you are, then join.' : 'Build a creature against the clock, then watch it compete. Once a contest starts, nobody can steer: how you built it is all that counts.'; }
   function lobby() {
     if (phase === 'lobby') game.idle(true); open($('lobby')); const link = `${location.origin}/#${room.code}`, host = room.you === room.host, n = room.players.length, near = room.players.filter(p => p.here).length, names = eventsFor(near % 2 ? 1 : 2).map(e => EVENTS[e].name.toLowerCase());
-    $('share').value = link; $('bigcode').textContent = room.code; $('rules').textContent = `${room.minutes} minutes to build, then ${names.slice(0, -1).join(', ')} and ${names.at(-1)}.${near % 2 ? ' An even number of players adds one-on-one sumo.' : ''}`;
+    $('share').value = link; $('bigcode').textContent = room.code; $('rules').textContent = `${room.minutes} minutes to build, then ${names.slice(0, -1).join(', ')} and ${names.at(-1)}.${near % 2 ? ' An even number of players adds one-on-one sumo and tug of war.' : ''}`;
     $('people').replaceChildren(...room.players.map((p, i) => el('p', p.name + (i === room.you ? ' (you)' : i === room.host ? ' (host)' : '') + (p.here ? '' : ', offline')))); if (near < 2) $('people').append(el('p', 'Waiting for someone to join…', 'note')); $('howmany').textContent = `${n} of ${MAX_PLAYERS}`;
     $('begin').hidden = !host; $('begin').disabled = near < 2; $('begin').textContent = near < 2 ? 'Start building' : `Start building with ${near} players`; $('hold').hidden = host; $('sharing').hidden = near >= MAX_PLAYERS;
   }

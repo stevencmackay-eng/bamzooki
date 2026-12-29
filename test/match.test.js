@@ -24,8 +24,8 @@ test('a two-player match, with a player dropping out and coming back', async () 
     const back = await b2.next(m => m.type === 'seat'); assert.equal(back.design.name, 'Spindle'); assert.equal(b2.got[0].type, 'seat');
     a.send({ type: 'ready', ready: true }); b2.send({ type: 'ready', ready: true });
     const over = await a.next(phase('over')), shows = a.got.filter(m => m.type === 'show'), same = b2.got.filter(m => m.type === 'show');
-    assert.deepEqual(shows.map(x => x.event), ['sprint', 'hurdles', 'push', 'sumo']); assert.deepEqual(shows.map(x => x.heats), same.map(x => x.heats));
-    assert.deepEqual(over.entries.map(e => e.points), [2, 2]); // Scuttler wins the races, Spindle the block push and the sumo
+    assert.deepEqual(shows.map(x => x.event), ['sprint', 'hurdles', 'push', 'sumo', 'tug']); assert.deepEqual(shows.map(x => x.heats), same.map(x => x.heats));
+    assert.deepEqual(over.entries.map(e => e.points), [2, 3]); // Scuttler wins the races, Spindle everything about strength
     a.send({ type: 'ready', ready: true }); b2.send({ type: 'ready', ready: true });
     assert.ok(await b2.next(m => phase('build')(m) && !m.entries.length, b2.got.findIndex(phase('over'))));
   } finally { await s.stop(); } });
@@ -37,7 +37,7 @@ test('eight players, with their browsers working out the heats', async () => {
     all[0].send({ type: 'start' }); await all[7].next(phase('build', 8)); const kinds = ['strider', 'scuttler', 'spindle', 'blank'];
     all.forEach((p, i) => { p.send({ type: 'design', design: STARTERS[kinds[i % 4]]() }); p.send({ type: 'ready', ready: true }); });
     const over = await all[3].next(phase('over', 8)), shows = all[3].got.filter(m => m.type === 'show');
-    assert.equal(shows.length, 4); assert.equal(all.reduce((n, p) => n + p.helped, 0), 28); assert.ok(all.every(p => p.helped >= 3));
+    assert.equal(shows.length, 5); assert.equal(all.reduce((n, p) => n + p.helped, 0), 32); assert.ok(all.every(p => p.helped >= 3));
     const sprint = shows[0]; assert.deepEqual(sprint.points, [4, 6, 2, 0, 4, 6, 2, 0]); assert.equal(sprint.results[0].time, sprint.results[4].time); // the same Zook does the same in any lane
     const sumo = shows[3]; assert.deepEqual(sumo.heats.flatMap(h => h.who).sort(), [0, 1, 2, 3, 4, 5, 6, 7]); assert.ok(sumo.points.every(p => p === 0 || p === 4));
     assert.deepEqual(over.entries.map(e => e.points), over.entries.map((_, i) => shows.reduce((n, x) => n + x.points[i], 0)));
@@ -45,7 +45,7 @@ test('eight players, with their browsers working out the heats', async () => {
     all[1].send({ type: 'leave' }); all[2].ws.close(); await all[0].next(m => phase('over', 7)(m) && m.players.filter(p => p.here).length === 6); all[0].send({ type: 'ready', ready: true }); all[0].send({ type: 'start' }); await all[7].next(phase('build', 6));
   } finally { await s.stop(); } });
 
-test('three players have no sumo, and time runs out for one who sends nothing', async () => {
+test('three players have no pair contests, and time runs out for one who sends nothing', async () => {
   const s = await start({ speed: 200, patience: 50 }); try {
     const { all: [a, b, c] } = await gather(s.port, ['A', 'B', 'C']); a.send({ type: 'start' }); await a.next(phase('build', 3));
     a.send({ type: 'design', design: STARTERS.strider() }); const over = await b.next(phase('over', 3)); assert.deepEqual(over.log.map(l => l.event), ['sprint', 'hurdles', 'push']); assert.deepEqual(over.entries.map(e => e.points), [6, 0, 0]);
@@ -84,7 +84,7 @@ test('heats sent in by browsers are checked', async () => {
 test('scores', () => { const r = (time, gap = 0) => ({ time, gap });
   assert.deepEqual(points('sprint', [r(5), r(6), r(null, 3), r(null, 3.02)]), [3, 2, 0, 0]); assert.ok(beats('push', r(null, 1), r(null, 2))); assert.ok(!beats('sprint', r(5), r(5)));
   assert.deepEqual(points('sumo', [{ state: 'won' }, { state: 'lost' }, { state: 'draw' }, { state: 'draw' }]), [2, 0, 0, 0]); assert.deepEqual(pairUp([1, 5, 3, 5]), [[1, 3], [2, 0]]);
-  assert.equal(eventsFor(8).length, 4); assert.equal(eventsFor(7).length, 3); });
+  assert.deepEqual(pairUp([4, 3, 2, 1], [[0, 1], [2, 3]]), [[0, 2], [1, 3]]); assert.deepEqual(pairUp([1, 0], [[0, 1]]), [[0, 1]]); assert.equal(eventsFor(8).length, 5); assert.equal(eventsFor(7).length, 3); });
 
 test('the whole body has to cross the line', () => {
   const run = d => { const c = new Contest(R, 'sprint', [d]); while (!c.over) c.step(); const p = c.players[0], out = { ...c.results()[0], tail: p.zook.tail() }; c.free(); return out; };
@@ -99,4 +99,12 @@ test('sumo: Zooks bump into each other and a bigger ring fits longer ones', () =
   const c = new Contest(R, 'sumo', [STARTERS.spindle(), STARTERS.blank()]); let near = 9; while (!c.over) { c.step(); const [a, b] = c.players.map(p => p.zook.position()); near = Math.min(near, Math.hypot(a.x - b.x, a.z - b.z)); }
   assert.deepEqual(c.results().map(r => r.state), ['won', 'lost']); assert.ok(near > 0.5, 'they passed through each other'); c.free();
   const long = STARTERS.blank(); long.parts[0].a[2] = -2; long.parts[0].b[2] = 2; assert.ok(sumoRing([long, STARTERS.blank()]).radius > 3);
+});
+
+test('tug of war: the rope holds and the stronger Zook drags the other over the line', () => {
+  for (const flip of [false, true]) {
+    const two = [STARTERS.spindle(), STARTERS.blank()]; if (flip) two.reverse(); const c = new Contest(R, 'tug', two), apart = () => { const [a, b] = c.ends(); return Math.hypot(...a.map((v, i) => v - b[i])); }, long = apart(); let most = 0;
+    assert.ok(Math.abs(c.ends()[0][2] + c.ends()[1][2]) < 1e-4, 'the flag starts in the middle'); while (!c.over) { c.step(); most = Math.max(most, apart()); }
+    assert.deepEqual(c.results().map(r => r.state), flip ? ['lost', 'won'] : ['won', 'lost']); assert.ok(most < long + 0.15, 'the rope stretched'); c.free();
+  }
 });
