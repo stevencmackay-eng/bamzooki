@@ -3,21 +3,22 @@ import http from 'node:http';
 import path from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { randomBytes, randomInt } from 'node:crypto';
-import { Worker } from 'node:worker_threads';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { clean } from './public/edit.js';
 import { STARTERS } from './public/designs.js';
-import { ORDER } from './public/contest.js';
+import { EVENTS, MAX_PLAYERS, eventsFor, pairUp, points } from './public/contest.js';
+import { heats } from './heats.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url)), PUBLIC = path.join(here, 'public'), NM = path.join(here, 'node_modules');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
 const LIBS = { '/lib/three/': path.join(NM, 'three'), '/lib/rapier/': path.join(NM, '@dimforge/rapier3d-compat') };
 
-export function start({ port = 0, speed = 1 } = {}) { // speed > 1 shortens the waits, for tests
+export function start({ port = 0, speed = 1, patience } = {}) { // speed > 1 shortens the waits, for tests
   // ---------- files ----------
   const server = http.createServer(async (req, res) => {
     const send = (code, body, type = 'text/plain; charset=utf-8', extra = {}) => { res.writeHead(code, { 'content-type': type, 'x-content-type-options': 'nosniff', 'referrer-policy': 'same-origin', ...extra }); res.end(req.method === 'HEAD' ? undefined : body); };
+    if (req.method === 'POST' && req.url.startsWith('/work/')) return work(req, send);
     if (req.method !== 'GET' && req.method !== 'HEAD') return send(405, 'Not allowed');
     let url; try { url = decodeURIComponent(new URL(req.url, 'http://x').pathname); } catch { return send(400, 'Bad address'); }
     if (url === '/health') return send(200, 'ok');
@@ -30,85 +31,105 @@ export function start({ port = 0, speed = 1 } = {}) { // speed > 1 shortens the 
   });
 
   // ---------- physics ----------
-  let worker, jobs = new Map(), nextJob = 1;
-  const boot = () => {
-    worker = new Worker(new URL('./sim-worker.js', import.meta.url));
-    worker.on('message', m => { const j = jobs.get(m.id); jobs.delete(m.id); j?.(m.show || null); });
-    worker.on('error', e => { console.error('Physics worker failed', e); const old = jobs; jobs = new Map(); boot(); old.forEach(j => j(null)); });
-  };
-  boot();
-  const simulate = (event, designs) => new Promise(done => { const id = nextJob++; jobs.set(id, done); worker.postMessage({ id, event, designs }); });
+  const lab = heats({ patience });
+  async function work(req, send) { // a heat worked out by a player's browser
+    const id = req.url.slice(6); if (!lab.wants(id)) { req.resume(); return send(410, 'Not needed'); }
+    try {
+      const parts = []; let size = 0; for await (const c of req) { if ((size += c.length) > 4e6) { send(413, 'Too big'); return req.destroy(); } parts.push(c); }
+      send(await lab.take(id, Buffer.concat(parts)) ? 200 : 410, 'ok');
+    } catch { if (!req.destroyed) send(400, 'Bad heat'); }
+  }
 
   // ---------- matches ----------
   const rooms = new Map(), MINUTES = [3, 5, 10, 15, 20, 30], IDLE = 45 * 60e3, wait = s => s * 1000 / speed;
   const LETTERS = 'ABCDEFGHJKMNPQRSTUVWXYZ'; // no I, L or O, which are easy to misread
   const newCode = () => { let c; do c = Array.from({ length: 5 }, () => LETTERS[randomInt(LETTERS.length)]).join(''); while (rooms.has(c)); return c; };
   const say = (p, m) => { if (p.ws?.readyState === 1) p.ws.send(JSON.stringify({ ...m, now: Date.now() })); };
+  const here = room => room.players.filter(p => p.ws), hostOf = room => here(room)[0];
+  // `players` are the people in the match now. `entries` are the Zooks in the last contests, which stay put when someone leaves.
   const state = (room, you) => ({
-    type: 'room', code: room.code, you, phase: room.phase, minutes: room.minutes, endsAt: room.endsAt, round: room.round, points: room.points,
+    type: 'room', code: room.code, you: room.players.indexOf(you), host: room.players.indexOf(hostOf(room)), phase: room.phase, minutes: room.minutes, endsAt: room.endsAt, round: room.round,
     players: room.players.map(p => ({ name: p.name, here: !!p.ws, ready: p.ready })),
+    entry: room.entries.indexOf(you.entry), entries: room.entries.map(e => ({ name: e.name, points: e.points })), log: room.phase === 'over' ? room.log : [],
   });
-  const update = room => room.players.forEach((p, i) => say(p, state(room, i)));
+  const update = room => room.players.forEach(p => say(p, state(room, p)));
   const close = room => { clearTimeout(room.timer); rooms.delete(room.code); };
+  const announce = (room, m) => { const text = JSON.stringify({ ...m, now: Date.now() }); for (const p of here(room)) if (p.ws.readyState === 1) p.ws.send(text); }; // the same for everyone, so it is only written out once
 
   function build(room) {
-    Object.assign(room, { phase: 'build', endsAt: Date.now() + room.minutes * 60e3 / speed, points: [0, 0], round: 0, shows: [], show: null });
-    for (const p of room.players) { p.ready = false; p.design = null; }
+    room.players = here(room); // anyone who has gone gives up their place
+    Object.assign(room, { phase: 'build', endsAt: Date.now() + room.minutes * 60e3 / speed, round: 0, entries: [], log: [], show: null });
+    for (const p of room.players) { p.ready = false; p.design = p.entry = null; }
     clearTimeout(room.timer); room.timer = setTimeout(() => contests(room), room.endsAt - Date.now() + wait(1.5)); update(room); // the extra moment lets last changes arrive
   }
   async function contests(room) {
     if (room.phase !== 'build') return;
     clearTimeout(room.timer); room.phase = 'contest'; room.endsAt = null;
-    const run = room.run = {}, designs = room.players.map(p => p.design || STARTERS.blank()); update(room);
-    const shows = ORDER.map(e => simulate(e, designs)); // later contests are worked out while the first one plays
-    for (let i = 0; i < ORDER.length; i++) {
-      const show = await shows[i]; if (rooms.get(room.code) !== room || room.run !== run) return;
-      if (!show) { room.players.forEach(p => say(p, { type: 'error', text: 'That contest could not be run, so nobody scores.' })); continue; }
+    const run = room.run = {}, stopped = () => rooms.get(room.code) !== room || room.run !== run;
+    const E = room.entries = room.players.map(p => p.entry = { name: p.name, key: p.token, points: 0, design: p.design || STARTERS.blank() }); update(room);
+    const helpers = () => stopped() ? [] : here(room).map(p => ({ key: p.token, send: m => say(p, m) }));
+    // One contest is made of heats: every Zook by itself in a race, or pairs in sumo.
+    const hold = async (event, who) => {
+      const done = await Promise.all(who.map(w => lab.run(event, w.map(i => E[i].design), w.map(i => E[i].key), helpers))); if (done.includes(null)) return null;
+      const results = []; done.forEach((h, k) => h.results.forEach((r, j) => { results[who[k][j]] = r; }));
+      return { event, results, points: points(event, results), time: Math.max(...done.map(h => h.time)), heats: done.map(({ bodies, data, marks, time }, k) => ({ who: who[k], bodies, data, marks, time })) };
+    };
+    const events = eventsFor(E.length), races = events.filter(e => !EVENTS[e].pairs).map(e => hold(e, E.map((_, i) => [i]))); // later contests are worked out while the first one plays
+    const sumo = Promise.all(races).then(all => hold('sumo', pairUp(E.map((_, i) => all.reduce((n, c) => n + (c?.points[i] || 0), 0)))));
+    if (!events.includes('sumo')) sumo.catch(() => {});
+    for (let i = 0; i < events.length; i++) {
+      const show = await (events[i] === 'sumo' ? sumo : races[i]); if (stopped()) return;
+      if (!show) { announce(room, { type: 'error', text: 'That contest could not be run, so nobody scores.' }); continue; }
       room.round = i + 1;
-      room.show = { type: 'show', round: i + 1, rounds: ORDER.length, designs, ...show, startsAt: Date.now() + wait(6) };
-      room.players.forEach(p => say(p, room.show));
-      await new Promise(r => { room.timer = setTimeout(r, wait(6 + show.time + 6)); });
-      if (rooms.get(room.code) !== room || room.run !== run) return;
-      if (show.winner >= 0) room.points[show.winner]++;
+      room.show = { type: 'show', round: i + 1, rounds: events.length, names: E.map(e => e.name), designs: E.map(e => e.design), ...show, startsAt: Date.now() + wait(6) };
+      announce(room, room.show);
+      await new Promise(r => { room.timer = setTimeout(r, wait(6 + show.time + 7)); });
+      if (stopped()) return;
+      show.points.forEach((n, k) => { E[k].points += n; }); room.log.push({ event: show.event, results: show.results, points: show.points });
     }
-    room.phase = 'over'; room.show = null; for (const p of room.players) p.ready = false; update(room);
+    room.phase = 'over'; room.show = null; room.players = room.players.filter(p => !p.left); for (const p of room.players) p.ready = false; update(room);
   }
 
   const handlers = {
     create(ws, m) {
       if (rooms.size >= 200) return say({ ws }, { type: 'refused', text: 'Too many matches are running. Try again later.' });
-      const room = { code: newCode(), phase: 'lobby', minutes: MINUTES.includes(m.minutes) ? m.minutes : 10, players: [], points: [0, 0], round: 0, touched: Date.now() };
+      const room = { code: newCode(), phase: 'lobby', minutes: MINUTES.includes(m.minutes) ? m.minutes : 10, players: [], entries: [], log: [], round: 0, touched: Date.now() };
       rooms.set(room.code, room); enter(ws, room, m);
     },
     join(ws, m) {
-      const room = rooms.get(String(m.code || '').toUpperCase().trim());
-      if (!room) return say({ ws }, { type: 'refused', text: 'There is no match with that code. It may have ended.' });
+      const room = rooms.get(String(m.code || '').toUpperCase().trim()), no = text => say({ ws }, { type: 'refused', text });
+      if (!room) return no('There is no match with that code. It may have ended.');
       const back = room.players.find(p => p.token === m.token);
-      if (back) { if (back.ws && back.ws !== ws) { back.ws.seat = null; back.ws.close(4000, 'Opened somewhere else'); } sit(ws, room, back); say(back, { type: 'seat', code: room.code, token: back.token, design: back.design }); update(room); // the seat goes first, as it carries the Zook they were building
+      if (back) { if (back.ws && back.ws !== ws) { back.ws.seat = null; back.ws.close(4000, 'Opened somewhere else'); } back.left = false; sit(ws, room, back); say(back, { type: 'seat', code: room.code, token: back.token, design: back.design }); update(room); // the seat goes first, as it carries the Zook they were building
         if (room.show && room.phase === 'contest') say(back, room.show); return; }
-      if (room.players.length >= 2) return say({ ws }, { type: 'refused', text: 'That match already has two players.' });
+      if (room.phase === 'build' || room.phase === 'contest') return no('That match has already started. You can join when it finishes.');
+      if (room.players.length >= MAX_PLAYERS) { const gone = room.players.findIndex(p => !p.ws); if (gone < 0) return no(`That match already has ${MAX_PLAYERS} players.`); room.players.splice(gone, 1); }
       enter(ws, room, m);
     },
-    start(ws, m, room, p) { if (room.phase === 'lobby' && room.players[0] === p && room.players.length === 2 && room.players.every(q => q.ws)) build(room); },
+    start(ws, m, room, p) { if ((room.phase === 'lobby' || (room.phase === 'over' && p.ready)) && hostOf(room) === p && here(room).length >= 2) build(room); }, // after a match, the host can start again without waiting for everyone
     design(ws, m, room, p) { if (room.phase === 'build') { const d = clean(m.design); if (d) p.design = d; } },
     ready(ws, m, room, p) {
-      if (room.phase === 'build') { p.ready = !!m.ready; update(room); if (room.players.every(q => q.ready)) { clearTimeout(room.timer); room.timer = setTimeout(() => room.players.every(q => q.ready) && contests(room), wait(1)); } }
-      else if (room.phase === 'over') { p.ready = !!m.ready; if (room.players.length === 2 && room.players.every(q => q.ready && q.ws)) build(room); else update(room); }
+      if (room.phase === 'build') { p.ready = !!m.ready; update(room); early(room); }
+      else if (room.phase === 'over') { p.ready = !!m.ready; if (here(room).length >= 2 && here(room).every(q => q.ready)) build(room); else update(room); }
     },
     leave(ws, m, room, p) { ws.seat = null; gone(room, p, true); },
     ping() {},
   };
+  // The contests begin early once everyone is finished. Someone who left for good isn't waited for, but someone who lost their connection is.
+  const finished = room => room.phase === 'build' && room.players.every(q => q.ready || q.left);
+  function early(room) { if (finished(room)) { clearTimeout(room.timer); room.timer = setTimeout(() => finished(room) ? contests(room) : (room.timer = setTimeout(() => contests(room), Math.max(0, room.endsAt - Date.now()) + wait(1.5))), wait(1)); } }
   const nameOf = v => String(v || '').replace(/\s+/g, ' ').trim().slice(0, 16) || 'Player';
   function sit(ws, room, p) { p.ws = ws; ws.seat = { room, p }; }
   function enter(ws, room, m) {
-    const p = { name: nameOf(m.name), token: randomBytes(12).toString('hex'), ready: false, design: null }; room.players.push(p); sit(ws, room, p);
+    const p = { name: nameOf(m.name), token: randomBytes(12).toString('hex'), ready: false, design: null, entry: null, left: false }; room.players.push(p); sit(ws, room, p);
     say(p, { type: 'seat', code: room.code, token: p.token, design: null }); update(room);
   }
   function gone(room, p, left) {
     p.ws = null;
     // In the lobby or after a match the seat opens up again. Mid-match the Zook carries on without its builder, who can come back.
-    if (left && (room.phase === 'lobby' || room.phase === 'over')) { room.players = room.players.filter(q => q !== p); if (room.phase === 'over') { room.phase = 'lobby'; room.points = [0, 0]; } }
-    if (!room.players.length || (left && room.players.every(q => !q.ws))) close(room); else update(room);
+    if (left && (room.phase === 'lobby' || room.phase === 'over')) room.players = room.players.filter(q => q !== p); else p.left = left;
+    if (!room.players.length || (left && room.players.every(q => !q.ws))) return close(room);
+    update(room); if (left) early(room);
   }
 
   const wss = new WebSocketServer({ server, path: '/play', maxPayload: 64 * 1024 });
@@ -130,7 +151,7 @@ export function start({ port = 0, speed = 1 } = {}) { // speed > 1 shortens the 
     for (const r of rooms.values()) if (Date.now() - r.touched > IDLE || (r.players.every(p => !p.ws) && Date.now() - r.touched > 10 * 60e3)) { r.players.forEach(p => p.ws?.close(4001, 'Match ended')); close(r); }
   }, 30e3);
 
-  return new Promise(done => server.listen(port, '0.0.0.0', () => done({ port: server.address().port, rooms, stop: async () => { clearInterval(sweep); rooms.forEach(close); wss.clients.forEach(c => c.terminate()); wss.close(); server.close(); await worker.terminate(); } })));
+  return new Promise(done => server.listen(port, '0.0.0.0', () => done({ port: server.address().port, rooms, stop: async () => { clearInterval(sweep); rooms.forEach(close); wss.clients.forEach(c => c.terminate()); wss.close(); server.close(); await lab.stop(); } })));
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) start({ port: +process.env.PORT || 3000, speed: +process.env.SPEED || 1 }).then(s => console.log(`Zook Arena is running at http://localhost:${s.port}`));

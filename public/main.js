@@ -5,7 +5,8 @@ import { STEP, skin, axes, lowest, add, sub, len, rig } from './zook.js';
 import { STARTERS, LIBRARY } from './designs.js';
 import * as E from './edit.js';
 import * as store from './store.js';
-import { Contest, EVENTS, ORDER, LANE, HURDLE, BLOCK, FPS, laneX, describe } from './contest.js';
+import { EVENTS, ORDER, describe } from './contest.js';
+import { makeArena } from './arena.js';
 import { matches } from './match.js';
 
 const $ = id => document.getElementById(id);
@@ -281,36 +282,13 @@ const look = new THREE.Vector3();
 function view(v) { look.set(0, (floor.position.y + 0.2) / 2, 0); orbit.target.copy(look); camera.position.set(...VIEWS[v]).multiplyScalar(camera.aspect < 0.9 ? 1.25 : 1).add(look); orbit.update(); }
 for (const b of $('cams').children) b.onclick = () => view(b.dataset.v);
 
-// ---------- arena ----------
-// Nobody steers. Each Zook faces its task and heads for it by itself; the design decides how well it goes.
-const arena = new THREE.Group(); scene.add(arena);
-const violet = new THREE.MeshStandardMaterial({ color: '#5a2bb8', roughness: 0.7 }), wood = new THREE.MeshStandardMaterial({ color: '#ff8a1f', roughness: 0.6 }), hurdleMat = new THREE.MeshStandardMaterial({ color: '#ff5a36', roughness: 0.6 });
-const flags = paint(256, g => { g.fillStyle = '#fff'; g.fillRect(0, 0, 256, 256); g.fillStyle = '#250e4e'; g.fillRect(0, 128, 128, 128); g.fillRect(128, 0, 128, 128); });
-flags.repeat.set(8, 1); const chequer = new THREE.MeshStandardMaterial({ map: flags, roughness: 0.7 });
-const boxGeo = new THREE.BoxGeometry(1, 1, 1), flat = new THREE.PlaneGeometry(1, 1);
-let contest = null, actors = []; // actors: the 3D groups that follow each physics body, in recording order
-function stageUp(ev, designs) { // sets out the lanes and Zooks; the contest itself may be live or a recording
-  stageDown(); contest = new Contest(RAPIER, ev, designs); const n = designs.length, { length, hurdles } = EVENTS[ev], end = length || 20;
-  const strip = (w, l, x, z, mat) => { const m = new THREE.Mesh(flat, mat); m.rotation.x = -Math.PI / 2; m.scale.set(w, l, 1); m.position.set(x, 0.006, z); m.receiveShadow = true; arena.add(m); };
-  const box = (w, h, l, x, y, z, mat) => { const m = new THREE.Mesh(boxGeo, mat); m.scale.set(w, h, l); m.position.set(x, y, z); m.castShadow = m.receiveShadow = true; arena.add(m); return m; };
-  for (let i = 0; i <= n; i++) strip(0.1, end, (i - n / 2) * LANE, end / 2, violet); strip(n * LANE + 0.1, 0.1, 0, 0, violet);
-  if (length) { strip(n * LANE + 0.1, 0.5, 0, end + 0.25, chequer); for (const s of [-1, 1]) box(0.12, 1.7, 0.12, s * (n * LANE / 2 + 0.1), 0.85, end + 0.25, violet); box(n * LANE + 0.32, 0.34, 0.06, 0, 1.7, end + 0.25, chequer); }
-  else for (let z = 2; z <= end; z += 2) strip(n * LANE, 0.03, 0, z, violet);
-  for (let i = 0; i < n; i++) for (const z of hurdles || []) box(LANE - 0.4, HURDLE.height, HURDLE.depth, laneX(i, n), HURDLE.height / 2, z, hurdleMat);
-  contest.players.forEach((p, i) => {
-    const groups = new Map(p.zook.bodies.map(b => { const g = new THREE.Group(); arena.add(g); actors.push({ g, rb: b.rb }); return [b, g]; }));
-    for (const q of designs[i].parts) { const b = p.zook.partBody[q.id], m = new THREE.Mesh(); shape(m, q); m.userData.own = true; m.material = material(q, false); m.castShadow = true; m.position.fromArray(sub(q.a, b.origin)); groups.get(b).add(m); }
-    p.first = actors.length - p.zook.bodies.length;
-    if (p.block) { const g = new THREE.Group(); arena.add(g); const m = box(BLOCK.w, BLOCK.h, BLOCK.l, 0, 0, 0, wood); g.add(m); actors.push({ g, rb: p.block }); }
-  });
-  floor.position.y = 0;
-}
-function stageDown() { if (!contest) return; arena.traverse(o => { if (o.userData.own) o.geometry.dispose(); }); arena.clear(); actors = []; contest.free(); contest = null; }
-
 // ---------- practice runs ----------
-let hovering = false, runs = [];
-function spawn() { hovering = false; press($('hover'), false); stageUp(event, [design]); }
-function log(r) { runs.unshift({ name: design.name, text: `${EVENTS[event].name} ${describe(event, r)}`, good: !!r.time || (event === 'push' && r.state !== 'fell') }); runs.length = Math.min(runs.length, 6); showRuns(); }
+// Nobody steers. Each Zook faces its task and heads for it by itself; the design decides how well it goes.
+const arena = makeArena({ R: RAPIER, scene, camera, orbit, canvas, floor, shape, material });
+let contest = null, hovering = false, runs = [];
+const spar = () => ({ ...STARTERS.scuttler(), name: 'Scuttler' }); // someone to push against in sumo practice
+function spawn() { hovering = false; press($('hover'), false); contest = arena.stage(event, EVENTS[event].pairs ? [design, spar()] : [design], undefined, true); }
+function log(r) { runs.unshift({ name: design.name, text: `${EVENTS[event].name} ${describe(event, r)}`, good: EVENTS[event].pairs ? r.state === 'won' : !!r.time }); runs.length = Math.min(runs.length, 6); showRuns(); }
 function showRuns() { $('runs').replaceChildren(...runs.map(r => { const p = document.createElement('p'), n = document.createElement('span'), t = document.createElement(r.good ? 'b' : 'span'); n.textContent = r.name; t.textContent = r.text; p.append(n, t); return p; })); if (!runs.length) $('runs').innerHTML = '<p class="note">No runs yet.</p>'; }
 function chooseEvent(e) { event = e; for (const b of $('events').children) press(b, b.dataset.e === e); if (testing) spawn(); }
 $('events').innerHTML = ORDER.map(e => `<button data-e="${e}">${EVENTS[e].name}</button>`).join('');
@@ -318,42 +296,21 @@ for (const b of $('events').children) b.onclick = () => chooseEvent(b.dataset.e)
 const followCam = () => { look.set(0, 0.4, 0); orbit.target.copy(look); camera.position.set(3.8, 2.3, -2.6); };
 function setTesting(on) {
   if (on === testing) return; placing = null; testing = on; $('go').textContent = on ? 'Back to building' : 'Test'; $('hud').hidden = !on; $('cams').hidden = $('hist').hidden = on;
-  if (on) { chooseEvent(event); showRuns(); followCam(); } else { stageDown(); draw(); view('Free'); }
+  if (on) { chooseEvent(event); showRuns(); followCam(); } else { arena.clear(); contest = null; draw(); view('Free'); }
   refresh();
 }
 function hover(on) { if (on === hovering) return; if (!on) return spawn(); hovering = true; contest.players[0].zook.setHover(RAPIER, true); press($('hover'), true); }
 $('go').onclick = () => setTesting(!testing); $('hover').onclick = () => hover(!hovering); $('again').onclick = spawn;
 function tick() {
   if (hovering) { contest.players[0].zook.drive(null); contest.world.step(); return; }
-  const was = contest.done; contest.step(); if (contest.done && !was) log(contest.results()[0]);
+  const was = contest.over; contest.step(); if (contest.over && !was) log(contest.results()[0]);
 }
 
 // ---------- watching a match ----------
-function show(m, names, clock) {
-  if (testing) setTesting(false); const raw = atob(m.frames), bytes = Uint8Array.from(raw, c => c.charCodeAt(0));
-  stageUp(m.event, m.designs); showing = { ...m, names, clock, data: new Int16Array(bytes.buffer), last: Math.floor(bytes.length / 14 / m.bodies) - 1 };
-  $('stage').hidden = false; $('event').textContent = EVENTS[m.event].name; $('banner').textContent = EVENTS[m.event].rule; $('say').hidden = $('cams').hidden = $('hist').hidden = true; document.body.classList.add('show');
-  look.set(0, 0.4, 1); orbit.target.copy(look); camera.position.set(0.6, 4.4, -6.2).multiplyScalar(camera.aspect < 0.9 ? 2.1 : 1); draw();
-  showing.tags = names.map((n, i) => { const t = $('tag' + i), b = document.createElement('b'); t.textContent = n; t.append(b); t.hidden = false; return b; });
-}
-const qa = new THREE.Quaternion(), qb = new THREE.Quaternion();
-function playback() {
-  const s = showing, t = s.clock(), k = Math.min(Math.max(t, 0) * FPS, s.last), i = Math.min(Math.floor(k), Math.max(s.last - 1, 0)), f = k - i, D = s.data;
-  actors.forEach(({ g }, j) => {
-    const a = (i * s.bodies + j) * 7, b = (Math.min(i + 1, s.last) * s.bodies + j) * 7, mix = q => (D[a + q] + (D[b + q] - D[a + q]) * f) / 1000;
-    g.position.set(mix(0), mix(1), mix(2)); qa.set(D[a + 3], D[a + 4], D[a + 5], D[a + 6]).normalize(); qb.set(D[b + 3], D[b + 4], D[b + 5], D[b + 6]).normalize(); g.quaternion.slerpQuaternions(qa, qb, f);
-  });
-  const end = t > s.time + 0.4, c = $('count'), n = Math.ceil(-t); c.hidden = !(t < 0.8 && n <= 3); c.textContent = n > 0 ? n : 'Go!';
-  if (end && !s.told) { s.told = true; $('banner').textContent = s.winner < 0 ? 'Nothing between them. No point this time.' : `${s.names[s.winner]} wins the ${EVENTS[s.event].name.toLowerCase()}!`; }
-  s.tags.forEach((b, p) => {
-    const r = s.results[p], over = end || (r.time && t >= r.time), mark = s.marks[Math.max(0, Math.min(Math.floor(k) - 1, s.marks.length / 2 - 1)) * 2 + p] || 0; b.textContent = over ? describe(s.event, r) : `${(mark / 100).toFixed(1)} m`;
-    const at = actors[contest.players[p].first].g.position.clone(); at.y += 0.9; at.project(camera); const v = $('view'), tag = b.parentNode, w = tag.offsetWidth / 2;
-    tag.style.transform = `translate(${Math.max(8, Math.min(v.clientWidth - w * 2 - 8, (at.x + 1) / 2 * v.clientWidth - w))}px, ${Math.max(104, Math.min(v.clientHeight - 60, (1 - at.y) / 2 * v.clientHeight - 30))}px)`;
-  });
-  const z = contest.players.map(p => actors[p.first].g.position.z); return new THREE.Vector3(0, 0.4, (Math.max(...z) * 2 + Math.min(...z)) / 3);
-}
+function show(m, me, clock) { if (testing) setTesting(false); showing = m; $('say').hidden = $('cams').hidden = $('hist').hidden = true; draw(); arena.show(m, me, clock); }
 function endShow() {
-  if (!showing && !document.body.classList.contains('show')) return; showing = null; stageDown(); $('stage').hidden = $('count').hidden = $('tag0').hidden = $('tag1').hidden = true; $('say').hidden = $('cams').hidden = $('hist').hidden = false; document.body.classList.remove('show'); refresh(); view('Free');
+  arena.endShow(); if (!showing && !document.body.classList.contains('show')) return;
+  showing = null; $('stage').hidden = true; $('say').hidden = $('cams').hidden = $('hist').hidden = false; document.body.classList.remove('show'); refresh(); view('Free');
 }
 
 // ---------- saving and opening ----------
@@ -386,8 +343,9 @@ function hint(now) {
     const p = contest.players[0], r = p.state;
     if (hovering) return say('Hovering, so you can watch the legs.'); if (!p.zook.limbs.length) return say('Nothing on this Zook moves yet. Go back and add a leg.', true);
     if (r === 'done') return say(`${design.name} finished in ${p.time.toFixed(2)} seconds!`); if (r === 'fell') return say('Toppled! Go back and change its legs or its balance.', true);
-    if (r === 'late') return event === 'push' ? say(`${design.name} pushed the block ${p.best.toFixed(2)} metres.`) : say('Out of time. Go back and give it a better step.', true);
-    return say(event === 'push' ? `${design.name} is off to push the block.` : `${design.name} is heading for the finish line.`);
+    if (r === 'won') return say(`${design.name} beat Scuttler!`); if (r === 'lost') return say('Scuttler won this one. Try a wider or heavier Zook.', true); if (r === 'draw') return say('Nothing between them. That is a draw.');
+    if (r === 'stuck') return say('It stopped getting anywhere, so the run ended.', true); if (r === 'late') return say(event === 'push' ? 'Out of time before the block got there.' : 'Out of time. Go back and give it a better step.', true);
+    return say(event === 'push' ? `${design.name} is pushing the block to the middle.` : event === 'sumo' ? 'Scuttler is the sparring partner. Push it out of the ring!' : `${design.name} is heading for the middle. Its whole body has to get in.`);
   }
   if (placing) return say(`Click your Zook where the ${LIBRARY[placing].name.toLowerCase()} should go.`);
   if (design.parts.length === 1) return say('This is the start of your Zook. Pick a part to add to it.');
@@ -402,14 +360,14 @@ function frame(now) {
   requestAnimationFrame(frame); const dt = (now - then) / 1000; then = now;
   if (testing || showing) {
     let at;
-    if (showing) at = playback();
+    if (showing) { if (arena.showing) arena.play(); }
     else {
       owed = Math.min(owed + dt, 0.05); while (owed >= STEP) { tick(); owed -= STEP; }
-      for (const { g, rb } of actors) { g.position.copy(rb.translation()); g.quaternion.copy(rb.rotation()); }
+      arena.follow();
       const p = contest.players[0], q = p.zook.position(); at = new THREE.Vector3(q.x, 0.4, q.z);
-      $('time').textContent = (p.time ?? contest.time).toFixed(1); $('dist').textContent = `${Math.max(0, p.best).toFixed(1)}${EVENTS[event].length ? ` of ${EVENTS[event].length}` : ''} m`;
+      $('time').textContent = (p.time ?? contest.time).toFixed(1); $('dist').textContent = EVENTS[event].length ? `${Math.max(0, EVENTS[event].length - Math.max(p.best, -300)).toFixed(1)} m to go` : '';
     }
-    const to = at.sub(look).multiplyScalar(0.08); look.add(to); camera.position.add(to); orbit.target.copy(look);
+    if (at) { const to = at.sub(look).multiplyScalar(0.08); look.add(to); camera.position.add(to); orbit.target.copy(look); }
   } else if (loop.visible) { // a dot that runs round the loop at walking pace
     const p = sel(), n = p.path.length, k = ((now / 1000 * design.speed * 0.5 + p.phase) % 1) * n, i = Math.floor(k), a = pathPoint(p, i), b = pathPoint(p, (i + 1) % n);
     marker.position.fromArray(add(a, sub(b, a), k - i));
@@ -417,12 +375,15 @@ function frame(now) {
   orbit.update(); const px = 2 * Math.tan(camera.fov * Math.PI / 360) / canvas.clientHeight;
   for (const g of grips.children) g.scale.setScalar(g.position.distanceTo(camera.position) * px * 8 * g.userData.size);
   marker.scale.setScalar(marker.position.distanceTo(camera.position) * px * 4);
-  sun.position.set(look.x + 4, floor.position.y + 9, look.z + 3); sun.target.position.copy(look); if (!showing) hint(now); renderer.render(scene, camera);
+  
+  const wide = Math.max(1, Math.ceil(arena.at.span / 1.5) / 4), mid = showing ? orbit.target : look; // the light spreads out to cover a whole match
+  if (sun.userData.wide !== wide) { sun.userData.wide = wide; Object.assign(sun.shadow.camera, { left: -6 * wide, right: 6 * wide, top: 6 * wide, bottom: -6 * wide, far: 24 * wide }); sun.shadow.camera.updateProjectionMatrix(); }
+  sun.position.set(mid.x + 4 * wide, floor.position.y + 9 * wide, mid.z + 3 * wide); sun.target.position.copy(mid); if (!showing) hint(now); renderer.render(scene, camera);
 }
 
 // ---------- start ----------
 design = store.draft.get() || STARTERS.scuttler(); $('name').value = design.name; refresh(); view('Free'); window.ready = true; requestAnimationFrame(frame);
-const matchControls = on => { $('inmatch').hidden = $('clock').hidden = !on; $('files').hidden = $('shelfrow').hidden = $('save').hidden = on; };
+const matchControls = on => { $('inmatch').hidden = $('clock').hidden = !on; $('files').hidden = $('save').hidden = on; $('shelfnote').hidden = !on; };
 const fresh = d => { if (testing) setTesting(false); design = d; past = []; future = []; before = null; saveId = null; runs = []; picked = E.root(d).id; also.clear(); several = false; tab = 'shape'; $('name').value = d.name; refresh(); view('Free'); };
 let entry = null; // the Zook built in the last match
 match = matches({
@@ -431,4 +392,4 @@ match = matches({
   show, endShow, design: () => design, keep: () => !!entry && store.save(store.newId(), entry),
   idle(quiet) { endShow(); if (!$('clock').hidden || entry) { matchControls(false); if (!quiet || entry) fresh(store.draft.get() || STARTERS.scuttler()); entry = null; } },
 });
-window.lab = { get contest() { return contest; }, get showing() { return showing; }, get design() { return design; }, camera, use, STARTERS };
+window.lab = { get contest() { return contest; }, get showing() { return arena.showing; }, arena, get design() { return design; }, camera, use, STARTERS };

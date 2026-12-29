@@ -1,71 +1,118 @@
-// The contests. The server uses this to run a match and the builder uses it for test runs, so both behave the same.
-// Nobody steers: each Zook has its own lane and heads for its task by itself.
-import { Zook, makeWorld, STEP, WORLD_GROUPS } from './zook.js';
+// The contests. Matches and practice runs both use this file, so a Zook behaves the same in each.
+// Nobody steers. In a race every Zook has its own lane, and the lanes are laid out like spokes that meet in the middle.
+// A lane is worked out by itself, along +z from its start line at 0, and only turned into its spoke when it is drawn.
+// Sumo puts two Zooks in one ring, where they can push each other.
+import { Zook, makeWorld, hull, STEP, WORLD_GROUPS } from './zook.js';
 
+export const MAX_PLAYERS = 8;
 export const EVENTS = {
-  sprint: { name: 'Sprint', rule: 'First over the line at 10 metres wins.', limit: 30, length: 10 },
-  hurdles: { name: 'Hurdles', rule: 'Climb over three hurdles. First over the line wins.', limit: 40, length: 10, hurdles: [2.5, 5, 7.5] },
-  push: { name: 'Block push', rule: 'Push the heavy block as far as you can in 20 seconds.', limit: 20, block: 1.2 },
+  sprint: { name: 'Sprint', rule: 'First to get its whole body into the middle wins.', limit: 30, length: 10 },
+  hurdles: { name: 'Hurdles', rule: 'Climb three hurdles. First to get its whole body into the middle wins.', limit: 40, length: 10, hurdles: [2.5, 5, 7.5] },
+  push: { name: 'Block push', rule: 'First to push the whole block into the middle wins. If nobody does, the closest block wins.', limit: 30, length: 10, block: 1.2 },
+  sumo: { name: 'Sumo', rule: 'Push the other Zook out of the ring. After 30 seconds, the Zook nearest the centre wins.', limit: 30, pairs: true },
 };
-export const ORDER = ['sprint', 'hurdles', 'push'];
-export const LANE = 4; // metres between lane middles
-export const HURDLE = { height: 0.13, depth: 0.12 };
+export const ORDER = ['sprint', 'hurdles', 'push', 'sumo'];
+export const eventsFor = players => ORDER.filter(e => !EVENTS[e].pairs || players % 2 === 0);
+export const MIDDLE = 3.5; // radius of the finishing circle
+export const HURDLE = { width: 3.6, height: 0.13, depth: 0.12 };
 export const BLOCK = { w: 1.5, h: 0.7, l: 0.7, mass: 14, grip: 0.45 };
-export const laneX = (i, n) => (i - (n - 1) / 2) * -LANE; // first player on the left as seen from behind
+const STUCK = 8, SETTLE = 0.7; // seconds without getting anywhere before a run ends, and seconds shown after it ends
 
-const nose = d => Math.max(...d.parts.flatMap(p => [p.a[2], p.b[2]]));
+const front = d => Math.max(...d.parts.flatMap(p => hull(p).map(q => q[2])));
+const middle = d => { const r = d.parts.find(p => p.parent == null); return (r.a[2] + r.b[2]) / 2; };
+// Both Zooks start the same distance from the centre, with a gap between their noses. Long Zooks get a bigger ring.
+export function sumoRing(designs) { const gap = Math.max(...designs.map(d => front(d) - middle(d))) + 0.3; return { gap, radius: Math.max(2.5, gap + 1) }; }
 
+// One heat: a single Zook in a race, or two in sumo.
 export class Contest {
   constructor(R, event, designs) {
-    this.event = event; this.rules = EVENTS[event]; this.time = 0; this.done = false;
-    const world = this.world = makeWorld(R), n = designs.length;
+    this.event = event; this.rules = EVENTS[event]; this.time = 0; this.over = this.done = false;
+    const world = this.world = makeWorld(R);
     const box = (rb, w, h, l, grip, mass) => { const c = R.ColliderDesc.cuboid(w / 2, h / 2, l / 2).setFriction(grip).setCollisionGroups(WORLD_GROUPS); if (mass) c.setMass(mass); world.createCollider(c, rb); };
-    this.players = designs.map((design, i) => {
-      const x = laneX(i, n), zook = new Zook(R, world, design, x, -nose(design)), startZ = zook.position().z;
-      for (const z of this.rules.hurdles || []) box(world.createRigidBody(R.RigidBodyDesc.fixed().setTranslation(x, HURDLE.height / 2, z)), LANE - 0.4, HURDLE.height, HURDLE.depth, 0.9);
-      let block = null, blockZ = 0;
-      if (this.rules.block) {
-        blockZ = this.rules.block + BLOCK.l / 2;
-        block = world.createRigidBody(R.RigidBodyDesc.dynamic().setTranslation(x, BLOCK.h / 2, blockZ).setCanSleep(false)); box(block, BLOCK.w, BLOCK.h, BLOCK.l, BLOCK.grip, BLOCK.mass);
-      }
-      return { x, zook, startZ, block, blockZ, score: 0, best: 0, state: 'run', time: null };
-    });
+    const player = (zook, more) => ({ zook, block: null, best: -Infinity, moved: 0, state: 'run', time: null, ...more });
+    if (this.rules.pairs) {
+      this.ring = sumoRing(designs); const { gap } = this.ring;
+      this.players = designs.map((d, i) => player(new Zook(R, world, d, 0, i ? gap + middle(d) : -gap - middle(d), { heading: i ? Math.PI : 0, team: i })));
+    } else {
+      const [d] = designs;
+      for (const z of this.rules.hurdles || []) box(world.createRigidBody(R.RigidBodyDesc.fixed().setTranslation(0, HURDLE.height / 2, z)), HURDLE.width, HURDLE.height, HURDLE.depth, 0.9);
+      let block = null;
+      if (this.rules.block) { block = world.createRigidBody(R.RigidBodyDesc.dynamic().setTranslation(0, BLOCK.h / 2, this.rules.block + BLOCK.l / 2).setCanSleep(false)); box(block, BLOCK.w, BLOCK.h, BLOCK.l, BLOCK.grip, BLOCK.mass); }
+      this.players = [player(new Zook(R, world, d, 0, -front(d)), { block })];
+    }
   }
   step() {
-    const { length, limit } = this.rules;
-    for (const p of this.players) p.zook.drive(p.state === 'run' ? { x: p.x, z: (length || 20) + 6 } : null);
+    const { players, over } = this, spots = this.rules.pairs && players.map(p => p.zook.position());
+    players.forEach((p, i) => p.zook.drive(over ? null : spots ? spots[1 - i] : { x: 0, z: this.rules.length + 6 }));
     this.world.step(); this.time += STEP;
-    for (const p of this.players) {
-      if (p.state !== 'run') continue;
-      const far = p.block ? p.block.translation().z - p.blockZ : p.zook.position().z - p.startZ;
-      p.best = Math.max(p.best, far);
-      if (length && p.best >= length) { p.best = length; p.state = 'done'; p.time = this.time; }
-      else if (p.zook.fallen > 1.5) p.state = 'fell';
-      else if (this.time >= limit) p.state = 'late';
-    }
-    this.done = this.players.every(p => p.state !== 'run');
+    if (!over) { if (spots) this.wrestle(); else this.race(players[0]); if (this.over) this.ended = this.time; }
+    else if (this.time >= this.ended + SETTLE) this.done = true;
   }
-  results() { return this.players.map(p => ({ state: p.state, best: Math.round(Math.max(0, p.best) * 100) / 100, time: p.time && Math.round(p.time * 100) / 100 })); }
+  race(p) {
+    const { length, limit } = this.rules, far = p.block ? blockTail(p.block) : p.zook.tail(), getting = p.block ? Math.max(far, p.zook.position().z - 20) : far;
+    if (getting > (p.mark ?? -Infinity) + 0.2) { p.mark = getting; p.moved = this.time; }
+    p.best = Math.max(p.best, far);
+    if (p.best >= length) { p.best = length; p.state = 'done'; p.time = this.time; }
+    else if (p.zook.fallen > 1.5) p.state = 'fell';
+    else if (this.time - p.moved > STUCK) p.state = 'stuck';
+    else if (this.time >= limit) p.state = 'late';
+    this.over = p.state !== 'run';
+  }
+  wrestle() {
+    const [a, b] = this.players, from = this.players.map(p => { const q = p.zook.position(); return Math.hypot(q.x, q.z); }), out = from.map(r => r > this.ring.radius);
+    a.best = -from[0]; b.best = -from[1];
+    if (!out[0] && !out[1] && this.time < this.rules.limit) return;
+    this.over = true; const lead = out[0] !== out[1] ? (out[1] ? 0 : 1) : Math.abs(from[0] - from[1]) < 0.05 ? -1 : from[0] < from[1] ? 0 : 1;
+    this.players.forEach((p, i) => { p.state = lead < 0 ? 'draw' : lead === i ? 'won' : 'lost'; p.time = out[0] || out[1] ? this.time : null; });
+  }
+  // gap: metres the last bit of the Zook, or its block, still had to go
+  results() { return this.players.map(p => ({ state: p.state, gap: this.rules.length ? round(Math.max(0, this.rules.length - p.best)) : 0, time: p.time && round(p.time) })); }
   free() { this.world.free(); }
 }
-
-// Which of two results won: 0, 1, or -1 for a draw.
-export function winner(event, [a, b]) {
-  if (EVENTS[event].length && (a.time || b.time)) return a.time === b.time ? -1 : !b.time || (a.time && a.time < b.time) ? 0 : 1;
-  return Math.abs(a.best - b.best) < 0.05 ? -1 : a.best > b.best ? 0 : 1;
+const round = v => Math.round(v * 100) / 100;
+function blockTail(rb) { // the block's rearmost corner
+  const q = rb.rotation(), x = Math.abs(2 * (q.x * q.z - q.w * q.y)), y = Math.abs(2 * (q.y * q.z + q.w * q.x)), z = Math.abs(1 - 2 * (q.x * q.x + q.y * q.y));
+  return rb.translation().z - (x * BLOCK.w + y * BLOCK.h + z * BLOCK.l) / 2;
 }
-export const describe = (event, r) => r.time ? `${r.time.toFixed(2)} s` : event === 'push' ? `${r.best.toFixed(2)} m` : `${r.best.toFixed(1)} m${r.state === 'fell' ? ', fell' : ''}`;
+
+// ---------- scores ----------
+export function beats(event, a, b) {
+  if (EVENTS[event].pairs) return a.state === 'won';
+  return a.time || b.time ? !!a.time && (!b.time || a.time < b.time) : b.gap - a.gap > 0.05;
+}
+// Races give a point for every Zook you beat. A sumo win is worth half the number of players, so that it counts in a big match too.
+export const points = (event, results) => results.map((a, i) => EVENTS[event].pairs ? (a.state === 'won' ? results.length / 2 : 0) : results.filter((b, j) => j !== i && beats(event, a, b)).length);
+// Sumo pairs Zooks that are close on points: first against second, third against fourth, and so on.
+export const pairUp = totals => { const o = totals.map((_, i) => i).sort((a, b) => totals[b] - totals[a] || a - b); return Array.from({ length: o.length >> 1 }, (_, i) => [o[2 * i], o[2 * i + 1]]); };
+export function describe(event, r) {
+  if (EVENTS[event].pairs) return r.state === 'won' ? (r.time ? `Won in ${r.time.toFixed(1)} s` : 'Won on position') : r.state === 'lost' ? (r.time ? 'Out of the ring' : 'Lost on position') : 'Draw';
+  return r.time ? `${r.time.toFixed(2)} s` : `${r.gap.toFixed(1)} m short${r.state === 'fell' ? ', fell' : ''}`;
+}
 
 // ---------- recordings ----------
-// The server runs a contest once and both players watch the same recording.
-// Every frame holds x y z and a rotation for each Zook body, then each block, as 16-bit numbers.
-export const FPS = 30;
+// A heat is worked out once and everyone watches the same recording. Each frame holds x y z and a rotation
+// for every visible body of each Zook, then the block, as 16-bit numbers. Packed, it stores the change since the frame before.
+export const FPS = 30, MARKS = 10; // frames a second, and distance readings a second
+export const visible = c => c.players.flatMap(p => [...p.zook.bodies.filter(b => !b.socket).map(b => b.rb), ...(p.block ? [p.block] : [])]);
 export function record(R, event, designs) {
-  const c = new Contest(R, event, designs), frames = [], every = Math.round(1 / STEP / FPS);
-  const bodies = c.players.flatMap(p => [...p.zook.bodies.map(b => b.rb), ...(p.block ? [p.block] : [])]);
-  const snap = () => { for (const rb of bodies) { const t = rb.translation(), q = rb.rotation(); for (const v of [t.x, t.y, t.z]) frames.push(Math.max(-32767, Math.min(32767, Math.round(v * 1000)))); for (const v of [q.x, q.y, q.z, q.w]) frames.push(Math.round(v * 32767)); } };
-  snap(); const marks = []; let n = 0;
-  while (!c.done) { c.step(); if (++n % every === 0) { snap(); marks.push(...c.players.map(p => Math.round(Math.max(0, p.best) * 100))); } }
-  const results = c.results(), time = c.time; c.free();
-  return { event, bodies: bodies.length, frames: Int16Array.from(frames), marks, results, time, winner: designs.length === 2 ? winner(event, results) : -1 };
+  const c = new Contest(R, event, designs), frames = [], marks = [], every = Math.round(1 / STEP / FPS), rare = Math.round(1 / STEP / MARKS), bodies = visible(c);
+  const whole = v => Math.max(-32767, Math.min(32767, Math.round(v))) || 0;
+  const snap = () => { for (const rb of bodies) { const t = rb.translation(), q = rb.rotation(); frames.push(whole(t.x * 1000), whole(t.y * 1000), whole(t.z * 1000), whole(q.x * 32767), whole(q.y * 32767), whole(q.z * 32767), whole(q.w * 32767)); } };
+  const mark = () => { if (c.rules.length) marks.push(whole((c.rules.length - Math.max(c.players[0].best, -300)) * 100)); };
+  snap(); let n = 0;
+  while (!c.done) { c.step(); n++; if (n % every === 0) snap(); if (n % rare === 0) mark(); }
+  const results = c.results(), time = round(c.ended); c.free();
+  return { event, bodies: bodies.length, frames: Int16Array.from(frames), marks, results, time };
+}
+const through = async (bytes, stream) => new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer());
+export async function pack({ frames, bodies }) {
+  const w = bodies * 7, n = frames.length, out = new Uint8Array(n * 2), rows = n / w; let at = 0;
+  for (let c = 0; c < w; c++) for (let r = 0; r < rows; r++) { const d = frames[r * w + c] - (r ? frames[(r - 1) * w + c] : 0); out[at] = d & 255; out[n + at++] = (d >> 8) & 255; } // low bytes, then high bytes
+  return through(out, new CompressionStream('deflate-raw'));
+}
+export async function unpack(bytes, bodies) {
+  const raw = await through(bytes, new DecompressionStream('deflate-raw')), n = raw.length / 2, w = bodies * 7, rows = n / w, out = new Int16Array(n); let at = 0;
+  if (!Number.isInteger(rows) || !rows) throw new Error('Broken recording');
+  for (let c = 0; c < w; c++) for (let r = 0; r < rows; r++) { out[r * w + c] = (raw[at] | raw[n + at] << 8) + (r ? out[(r - 1) * w + c] : 0); at++; }
+  return out;
 }
