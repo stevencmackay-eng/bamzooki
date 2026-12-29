@@ -1,16 +1,18 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import RAPIER from 'rapier';
-import { STEP, axes, lowest, add, sub, len, rig, hull, FRAMES } from './zook.js';
+import { STEP, axes, lowest, add, sub, len, rig, hull, unit, dot, cross, FRAMES, ACTS, MAX_REACH, SPIN_TIME, acted, actPart, cooldown } from './zook.js';
 import { STARTERS, LIBRARY } from './designs.js';
 import * as E from './edit.js';
 import { art, adopt, MAX_PICTURES } from './pictures.js';
 import { geometry, readPicture, texture } from './look.js';
 import { viewCube } from './cube.js';
 import * as store from './store.js';
+import { fightPoints } from './fight.js';
 import { EVENTS, ORDER, describe } from './contest.js';
 import { makeArena } from './arena.js';
 import { matches } from './match.js';
+import { makeFight } from './fight-view.js';
 
 const $ = id => document.getElementById(id);
 await RAPIER.init();
@@ -88,19 +90,31 @@ const grips = new THREE.Group(); scene.add(grips);
 const gripMat = c => new THREE.MeshBasicMaterial({ color: c, depthTest: false, transparent: true });
 const HOT = gripMat('#ff3b12'), PALE = gripMat('#ffffff'), INK = gripMat('#250e4e'), LIME = gripMat('#7dbb00');
 const loop = new THREE.LineLoop(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: '#ff3b12', depthTest: false, transparent: true })); loop.renderOrder = 8; loop.frustumCulled = false; scene.add(loop);
+const ghost = new THREE.Group(), ghostMat = new THREE.MeshStandardMaterial({ color: '#ff5a36', transparent: true, opacity: 0.42, depthWrite: false }); scene.add(ghost); // shows what an action does
+const reach = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: '#ff3b12', depthTest: false, transparent: true })); reach.renderOrder = 8; reach.frustumCulled = false; scene.add(reach);
 const marker = new THREE.Mesh(ballGeo, INK); marker.renderOrder = 11; scene.add(marker);
 const pathPoint = (p, i) => [p.b[0], p.b[1] + p.path[i][1], p.b[2] + p.path[i][0]];
 const showPath = () => tab === 'motion' && sel().move !== 'none' && !!rig(sel(), Object.fromEntries(design.parts.map(p => [p.id, p])));
 function handles() {
-  grips.clear(); const p = sel(), on = showPath(); loop.visible = marker.visible = on && !testing && !showing; if (testing || showing) return;
+  grips.clear(); const p = sel(), on = showPath(), doer = tab === 'action' && !testing && !showing ? E.actor(design, p) : null; haunt(doer); loop.visible = marker.visible = on && !testing && !showing; if (testing || showing) return;
   const grip = (kind, at, mat, i = 0, size = 1) => {
     const rim = new THREE.Mesh(ballGeo, INK), g = new THREE.Mesh(ballGeo, mat); rim.renderOrder = 9; g.renderOrder = 10; rim.scale.setScalar(1.3); g.add(rim);
     const o = new THREE.Group(); rim.removeFromParent(); o.add(rim, g); o.position.fromArray(at); o.userData = { kind, i, size }; grips.add(o);
   };
-  if (on) {
+  if (doer) { if (doer.act.kind !== 'spin') grip('act', acted(doer, doer.b), HOT); }
+  else if (on) {
     loop.geometry.dispose(); loop.geometry = new THREE.BufferGeometry().setFromPoints(p.path.map((_, i) => new THREE.Vector3(...pathPoint(p, i))));
     point = Math.min(point, p.path.length - 1); p.path.forEach((_, i) => grip('path', pathPoint(p, i), i === point ? HOT : PALE, i, 0.75));
   } else if (p.parent != null && !placing) { grip('base', p.a, PALE); grip('tip', p.b, HOT); }
+}
+function haunt(p) { // see-through copies of the parts that act, and a line along the way the tip goes
+  ghost.clear(); ghost.userData.p = p; reach.visible = !!p; if (!p) return;
+  for (const q of E.tree(design, p)) { const g = new THREE.Group(), m = new THREE.Mesh(meshes.get(q.id).geometry, ghostMat); g.userData.q = q; g.add(m); ghost.add(g); }
+  reach.geometry.dispose(); reach.geometry = new THREE.BufferGeometry().setFromPoints(Array.from({ length: 41 }, (_, i) => new THREE.Vector3(...acted(p, p.b, i / 40))));
+}
+function haunted(now) { // plays the action over and over: rest, out, hold, back
+  const { p } = ghost.userData; if (!p) return; const { act } = p, out = act.kind === 'spin' ? SPIN_TIME : 0.3 - act.power * 0.18, t = now / 1000 % (out + 1.6) - 0.6, k = act.kind === 'spin' ? Math.min(1, Math.max(0, t / out)) : t < 0 ? 0 : t < out ? t / out : t < out + 0.3 ? 1 : Math.max(0, 1 - (t - out - 0.3) / 0.4);
+  for (const g of ghost.children) { g.position.fromArray(acted(p, g.userData.q.a, k)); if (act.kind === 'punch') g.quaternion.identity(); else g.quaternion.setFromAxisAngle(new THREE.Vector3().setComponent(act.axis, 1), (act.kind === 'spin' ? Math.sign(act.angle) * Math.PI * 2 : act.angle) * k); }
 }
 const ray = new THREE.Raycaster();
 function aim(e) { const r = canvas.getBoundingClientRect(); ray.setFromCamera(new THREE.Vector2((e.clientX - r.left) / r.width * 2 - 1, 1 - (e.clientY - r.top) / r.height * 2), camera); }
@@ -114,7 +128,7 @@ let drag = null, down = null;
 canvas.addEventListener('pointerdown', e => {
   down = [e.clientX, e.clientY]; if (testing || showing || placing || !e.isPrimary) return;
   if (e.ctrlKey || e.metaKey || e.shiftKey) return; const g = nearGrip(e); if (!g) return;
-  const p = sel(), from = g.kind === 'path' ? pathPoint(p, g.i) : g.kind === 'tip' ? p.b : p.a;
+  const p = sel(), from = g.kind === 'act' ? acted(E.actor(design, p), E.actor(design, p).b) : g.kind === 'path' ? pathPoint(p, g.i) : g.kind === 'tip' ? p.b : p.a;
   const n = camera.getWorldDirection(new THREE.Vector3()); if (g.kind === 'path' && Math.abs(n.x) > 0.25) n.set(1, 0, 0);
   drag = { ...g, plane: new THREE.Plane().setFromNormalAndCoplanarPoint(n, new THREE.Vector3(...from)) }; if (g.kind === 'path') point = g.i;
   orbit.enabled = false; canvas.setPointerCapture(e.pointerId); begin(); e.stopImmediatePropagation(); handles(); panel();
@@ -123,7 +137,12 @@ canvas.addEventListener('pointermove', e => {
   if (!drag) { if (e.pointerType !== 'touch') canvas.style.cursor = !testing && !showing && !placing && nearGrip(e) ? 'grab' : ''; return; }
   aim(e); const v = ray.ray.intersectPlane(drag.plane, new THREE.Vector3()), p = sel(); if (!v) return;
   const lim = c => Math.max(-3, Math.min(3, c)), to = [lim(v.x), lim(v.y), lim(v.z)];
-  if (drag.kind === 'tip') { if (len(sub(to, p.a)) > 0.08) E.change(design, p, q => { q.b = to; }, linked()); }
+  if (drag.kind === 'act') {
+    const q = E.actor(design, p); let to = sub(v.toArray(), q.b); const l = len(to);
+    if (q.act.kind === 'punch') { if (l > 0.05) E.setAct(design, q, { to: l > MAX_REACH ? to.map(c => c * MAX_REACH / l) : to }, linked()); }
+    else { const n = [0, 1, 2].map(i => +(i === q.act.axis)), side = c => sub(c, n.map(k => k * dot(c, n))), a = side(sub(q.b, q.a)), b = side(sub(v.toArray(), q.a)); if (len(a) > 0.03 && len(b) > 0.03) { const angle = Math.atan2(dot(cross(a, b), n), dot(a, b)); if (Math.abs(angle) > 0.1) E.setAct(design, q, { angle: Math.max(-2.8, Math.min(2.8, angle)) }, linked()); } }
+  }
+  else if (drag.kind === 'tip') { if (len(sub(to, p.a)) > 0.08) E.change(design, p, q => { q.b = to; }, linked()); }
   else if (drag.kind === 'base') { const h = hitPart([p.parent]); if (h) {
       const was = [...p.a]; E.moveBase(design, p, add(h.point.toArray(), ray.ray.direction.toArray(), 0.03), linked());
       const by = sub(p.a, was); for (const q of E.tops(design, group(), linked())) if (q !== p && !(linked() && q.twin === p.id)) E.moveBase(design, q, add(q.a, by), linked()); // the rest of the selection comes along
@@ -197,7 +216,7 @@ function panel(quick = false) {
   live.clear(); const p = sel(), isRoot = p.parent == null, ch = fn => E.change(design, p, fn, linked());
   $('which').replaceChildren(...design.parts.map(q => new Option(partName(q), q.id, false, q.id === p.id)));
   for (const b of $('tabs').children) press(b, b.dataset.t === tab);
-  for (const t of ['shape', 'motion', 'colour']) $(t).hidden = tab !== t;
+  for (const t of ['shape', 'motion', 'action', 'colour']) $(t).hidden = tab !== t;
   $('edit').hidden = testing; $('testing').hidden = !testing;
 
   const S = $('shape'); S.replaceChildren();
@@ -243,6 +262,7 @@ function panel(quick = false) {
       }
     }
   }
+  actionPanel(p);
   for (const b of $('swatches').children) press(b, !p.image && b.dataset.c === p.colour);
   for (const b of $('patterns').children) press(b, !p.image && b.dataset.p === p.pattern);
   $('fitted').hidden = !p.image; $('upload').textContent = p.image ? 'Change picture' : 'Upload a picture';
@@ -253,6 +273,24 @@ function panel(quick = false) {
   $('groupnote').hidden = !many; $('groupnote').textContent = tab === 'colour' ? 'Colours and pictures change every selected part.' : `Copy, Mirror, Delete, colours and the white dot work on all of them. The sliders below change only ${partName(p)}.`;
   for (const b of $('library').children) press(b, b.dataset.k === placing);
   buttons();
+}
+const WAYS = { punch: [['Forward', [0, 0, 1]], ['Up', [0, 1, 0]], ['Down', [0, -1, 0]], ['Outward', null]], swing: [['Over', 0], ['Round', 1], ['Tilt', 2]], spin: [['Over', 0], ['Round', 1], ['Tilt', 2]] };
+function actionPanel(p) { // what the chosen part, and all that hangs from it, does on a left click
+  const A = $('action'); A.innerHTML = '<h2>Left-click action</h2>'; const note = t => { const n = document.createElement('p'); n.className = 'note'; n.textContent = t; A.append(n); }, row = (cls, list) => { const g = document.createElement('div'); g.className = cls; g.style.marginTop = '7px'; for (const [t, on, fn, id] of list) { const b = document.createElement('button'); b.textContent = t; if (id) b.id = id; if (on !== null) press(b, on); b.onclick = () => { edit(fn); if (id) $(id)?.focus(); }; g.append(b); } A.append(g); };
+  if (p.parent == null) return note('Pick a part to give it an action. In the deathmatch, a left click sets off every action at once. The part moves with everything attached beyond it.');
+  const doer = E.actor(design, p), own = doer || actPart(p, Object.fromEntries(design.parts.map(q => [q.id, q]))), a = doer?.act;
+  const set = act => { const all = doer ? [doer] : E.tops(design, group(), linked()).map(q => actPart(q, Object.fromEntries(design.parts.map(o => [o.id, o])))); for (const q of all) if (!E.setAct(design, q, act, linked())) return tell(E.FULL); };
+  row('g4', [['None', !a, () => set(null), 'act-none'], ...Object.entries(ACTS).map(([k, t]) => [t, a?.kind === k, () => set({ kind: k }), 'act-' + k])]);
+  if (!a) return note('Punch drives the part out and back. Swing turns it about where it is attached. Spin whirls it round. Everything attached beyond this part comes along. Actions only work in the deathmatch.');
+  if (own !== p) { note(`${partName(p)} is carried along by ${partName(own)}, which has the action.`); if (actPart(p, Object.fromEntries(design.parts.map(q => [q.id, q]))) !== own) row('', [['Give this part an action of its own', null, () => { if (!E.setAct(design, p, {}, linked())) tell(E.FULL); }]]); }
+  const far = len(a.to), out = Math.abs(own.b[0]) > 0.04 ? [Math.sign(own.b[0]), 0, 0] : unit(sub(own.b, own.a)), ch = o => E.setAct(design, own, o, linked());
+  row(a.kind === 'punch' ? 'g4' : 'g3', WAYS[a.kind].map(([t, w], i) => { const d = a.kind === 'punch' ? w || out : w; return [t, a.kind === 'punch' ? dot(unit(a.to), d) > 0.999 : a.axis === w, () => ch(a.kind === 'punch' ? { to: d.map(v => v * far) } : { axis: w }), 'way-' + i]; }));
+  if (a.kind === 'punch') { note('Or drag the red dot to where the tip should end up.'); slider(A, 'Reach', 0.05, MAX_REACH, 0.01, () => len(own.act.to), v => ch({ to: unit(own.act.to).map(c => c * v) }), cm); }
+  else if (a.kind === 'swing') { note('Drag the red dot, or set how far it swings.'); slider(A, 'Swing', -160, 160, 1, () => own.act.angle * 180 / Math.PI, v => ch({ angle: Math.abs(v) < 6 ? (v < 0 ? -0.105 : 0.105) : v * Math.PI / 180 }), v => Math.round(v) + '°'); }
+  else row('', [['Spin the other way', null, () => ch({ angle: -own.act.angle })]]);
+  slider(A, 'Power', 0, 1, 0.01, () => own.act.power, v => ch({ power: v }), pc);
+  slider(A, 'Delay', 0, 0.6, 0.05, () => own.act.delay, v => ch({ delay: v }), v => v.toFixed(2) + ' s');
+  note(`This Zook can act again after ${cooldown(design.parts).toFixed(1)} seconds. More power and more reach take longer, and several actions share the strength.`);
 }
 function buttons() { $('undo').disabled = !past.length; $('redo').disabled = !future.length; }
 function refresh() { if (!E.get(design, picked)) picked = E.root(design).id; for (const id of also) if (!E.get(design, id) || id === picked) also.delete(id); draw(); panel(); canvas.classList.toggle('placing', !!placing); }
@@ -299,6 +337,7 @@ addEventListener('keydown', e => {
   else if (cmd && k === 'v' && !testing) { e.preventDefault(); doCopy(); }
   else if (cmd && k === 'a' && !testing) { e.preventDefault(); const all = design.parts.filter(p => p.parent != null); if (all.length) { picked = all[0].id; also = new Set(all.slice(1).map(p => p.id)); refresh(); } }
   else if (cmd || e.altKey) return;
+  else if (fighting() && ' wasd'.includes(k)) return;
   else if (k === 't') setTesting(!testing);
   else if (k === ' ' && testing && e.target.tagName !== 'BUTTON') { e.preventDefault(); hover(!hovering); }
   else if (testing) return;
@@ -335,21 +374,30 @@ const cube = viewCube($('cube'), snap, (across, down) => { // dragging the cube 
 // ---------- practice runs ----------
 // Nobody steers. Each Zook faces its task and heads for it by itself; the design decides how well it goes.
 const arena = makeArena({ R: RAPIER, scene, camera, orbit, canvas, floor, shape, material, adopt });
+const ring = makeFight({ R: RAPIER, scene, camera, orbit, canvas, floor, shape, material, adopt }), fighting = () => testing && event === 'fight';
+const armed = (k, kind, name) => { const d = STARTERS[k](), r = E.root(d), [at, out] = kind === 'ram' ? [[0, 0, r.b[2]], [0, 0, 1]] : [[0, r.d, 0.2], [0, 1, 0]]; E.attach(d, r, at, out, LIBRARY[kind].make); return { ...d, name }; }; // practice rivals
+function brawl() {
+  const designs = [E.clean(packed()), armed('scuttler', 'ram', 'Ramming Scuttler'), armed('spindle', 'hammer', 'Hammer Spindle'), armed('strider', 'ram', 'Ramming Strider')], names = designs.map(d => d.name);
+  ring.halt(); ring.open({ names, designs }, 0, { delay: 0.04, send: (keys, clicks) => ring.input(0, keys, clicks) }); canvas.focus({ preventScroll: true });
+  ring.host({ designs, auto: [false, true, true, true], delay: 3 }, { done(results) { const points = fightPoints(results); ring.result({ results, points }); runs.unshift({ name: design.name, text: `Deathmatch: ${describe('fight', results[0])}`, good: points[0] === 6 }); runs.length = Math.min(runs.length, 6); showRuns(); } });
+}
 let contest = null, hovering = false, runs = [];
 const spar = () => ({ ...STARTERS.scuttler(), name: 'Scuttler' }); // someone to push against in sumo, or pull against in tug of war
-function spawn() { hovering = false; press($('hover'), false); contest = arena.stage(event, EVENTS[event].pairs ? [design, spar()] : [design], undefined, true); }
+function spawn() { hovering = false; press($('hover'), false); const f = event === 'fight'; $('hud').hidden = $('say').hidden = $('hover').disabled = f; $('testnote').textContent = f ? 'Steer with W A S D or the arrow keys, and left click for your action. Watch for red circles, where rocks land, and for ground that flashes and cracks.' : 'Your Zook is on its own now. It heads for its task by itself, so how you built it is all that counts. Hover lifts it up so you can watch its legs.';
+  if (f) { arena.clear(); contest = null; return brawl(); } if (ring.close()) { ring.halt(); followCam(); }
+  contest = arena.stage(event, EVENTS[event].pairs ? [design, spar()] : [design], undefined, true); }
 function log(r) { runs.unshift({ name: design.name, text: `${EVENTS[event].name} ${describe(event, r)}`, good: EVENTS[event].pairs ? r.state === 'won' : !!r.time }); runs.length = Math.min(runs.length, 6); showRuns(); }
 function showRuns() { $('runs').replaceChildren(...runs.map(r => { const p = document.createElement('p'), n = document.createElement('span'), t = document.createElement(r.good ? 'b' : 'span'); n.textContent = r.name; t.textContent = r.text; p.append(n, t); return p; })); if (!runs.length) $('runs').innerHTML = '<p class="note">No runs yet.</p>'; }
 function chooseEvent(e) { event = e; for (const b of $('events').children) press(b, b.dataset.e === e); if (testing) spawn(); }
-$('events').innerHTML = ORDER.map(e => `<button data-e="${e}">${EVENTS[e].name}</button>`).join('');
+$('events').innerHTML = [...ORDER, 'fight'].map(e => `<button data-e="${e}">${EVENTS[e].name}</button>`).join('');
 for (const b of $('events').children) b.onclick = () => chooseEvent(b.dataset.e);
 const followCam = () => { look.set(0, 0.4, 0); orbit.target.copy(look); camera.position.set(3.8, 2.3, -2.6); };
 function setTesting(on) {
   if (on === testing) return; placing = null; testing = on; $('go').textContent = on ? 'Back to building' : 'Test'; $('hud').hidden = !on; $('cams').hidden = $('hist').hidden = on;
-  if (on) { chooseEvent(event); showRuns(); followCam(); } else { arena.clear(); contest = null; draw(); view(); }
+  if (on) { followCam(); chooseEvent(event); showRuns(); } else { if (ring.close()) ring.halt(); $('say').hidden = false; arena.clear(); contest = null; draw(); view(); }
   refresh();
 }
-function hover(on) { if (on === hovering) return; if (!on) return spawn(); hovering = true; contest.players[0].zook.setHover(RAPIER, true); press($('hover'), true); }
+function hover(on) { if (on === hovering || !contest) return; if (!on) return spawn(); hovering = true; contest.players[0].zook.setHover(RAPIER, true); press($('hover'), true); }
 $('go').onclick = () => setTesting(!testing); $('hover').onclick = () => hover(!hovering); $('again').onclick = spawn;
 function tick() {
   if (hovering) { contest.players[0].zook.drive(null); contest.world.step(); return; }
@@ -357,9 +405,9 @@ function tick() {
 }
 
 // ---------- watching a match ----------
-function show(m, me, clock) { if (testing) setTesting(false); showing = m; $('say').hidden = $('cams').hidden = $('hist').hidden = true; draw(); arena.show(m, me, clock); }
+function show(m, me, clock) { if (testing) setTesting(false); ring.close(); showing = m; $('say').hidden = $('cams').hidden = $('hist').hidden = true; draw(); arena.show(m, me, clock); }
 function endShow() {
-  arena.endShow(); if (!showing && !document.body.classList.contains('show')) return;
+  arena.endShow(); if (ring.close()) ring.halt(); if (!showing && !document.body.classList.contains('show')) return;
   showing = null; $('stage').hidden = true; $('say').hidden = $('cams').hidden = $('hist').hidden = false; document.body.classList.remove('show'); refresh(); view();
 }
 
@@ -399,6 +447,7 @@ function hint(now) {
   }
   if (placing) return say(`Click your Zook where the ${LIBRARY[placing].name.toLowerCase()} should go.`);
   if (design.parts.length === 1) return say('This is the start of your Zook. Pick a part to add to it.');
+  if (tab === 'action' && ghost.userData.p) return say(ghost.userData.p.act.kind === 'spin' ? 'This is what a left click does in the deathmatch.' : 'Drag the red dot to change where the action ends up.');
   if (showPath()) return say('Drag the points to change the step. Side view is easiest.');
   if (several) return say('Click parts to add them or take them out.');
   if (also.size) return say(`${also.size + 1} parts selected. Copy adds them all at once.`);
@@ -410,7 +459,8 @@ function frame(now) {
   requestAnimationFrame(frame); const dt = (now - then) / 1000; then = now;
   if (testing || showing) {
     let at;
-    if (showing) { if (arena.showing) arena.play(); }
+    if (showing) { if (ring.showing) ring.frame(dt); else if (arena.showing) arena.play(); }
+    else if (fighting()) ring.frame(dt);
     else {
       owed = Math.min(owed + dt, 0.05); while (owed >= STEP) { tick(); owed -= STEP; }
       arena.follow();
@@ -418,7 +468,7 @@ function frame(now) {
       $('time').textContent = (p.time ?? contest.time).toFixed(1); $('dist').textContent = EVENTS[event].length ? `${Math.max(0, EVENTS[event].length - Math.max(p.best, -300)).toFixed(1)} m to go` : '';
     }
     if (at) { const to = at.sub(look).multiplyScalar(0.08); look.add(to); camera.position.add(to); orbit.target.copy(look); }
-  } else if (swing) swingOn(now);
+  } else { haunted(now); if (swing) swingOn(now); }
   if (!testing && !showing && loop.visible) { // a dot that runs round the loop at walking pace
     const p = sel(), n = p.path.length, k = ((now / 1000 * design.speed * 0.5 + p.phase) % 1) * n, i = Math.floor(k), a = pathPoint(p, i), b = pathPoint(p, (i + 1) % n);
     marker.position.fromArray(add(a, sub(b, a), k - i));
@@ -426,9 +476,9 @@ function frame(now) {
   orbit.update(); if (!testing && !showing) cube(camera); const px = 2 * Math.tan(camera.fov * Math.PI / 360) / canvas.clientHeight;
   for (const g of grips.children) g.scale.setScalar(g.position.distanceTo(camera.position) * px * 8 * g.userData.size);
   marker.scale.setScalar(marker.position.distanceTo(camera.position) * px * 4);
-  const wide = Math.max(1, Math.ceil(arena.at.span / 1.5) / 4), mid = showing ? orbit.target : look; // the light spreads out to cover a whole match
+  const live = !!ring.showing, wide = Math.max(1, Math.ceil((live ? 11 : arena.at.span) / 1.5) / 4), mid = showing || live ? orbit.target : look; // the light spreads out to cover a whole match
   if (sun.userData.wide !== wide) { sun.userData.wide = wide; Object.assign(sun.shadow.camera, { left: -6 * wide, right: 6 * wide, top: 6 * wide, bottom: -6 * wide, far: 24 * wide }); sun.shadow.camera.updateProjectionMatrix(); }
-  sun.position.set(mid.x + 4 * wide, floor.position.y + 9 * wide, mid.z + 3 * wide); sun.target.position.copy(mid); if (!showing) hint(now); renderer.render(scene, camera);
+  sun.position.set(mid.x + 4 * wide, (live ? 0 : floor.position.y) + 9 * wide, mid.z + 3 * wide); sun.target.position.copy(mid); if (!showing && !live) hint(now); renderer.render(scene, camera);
 }
 
 // ---------- start ----------
@@ -439,7 +489,8 @@ let entry = null; // the Zook built in the last match
 match = matches({
   startBuild(d) { endShow(); if ($('box').open) $('box').close(); matchControls(true); fresh(E.clean(d) || STARTERS.blank()); },
   stopBuild() { if (testing) setTesting(false); entry = packed(); placing = null; matchControls(false); $('stage').hidden = false; $('say').hidden = $('cams').hidden = $('hist').hidden = true; document.body.classList.add('show'); refresh(); },
-  show, endShow, design: packed, keep: () => !!entry && store.save(store.newId(), entry),
+  show, endShow, design: packed,
+  fight: { ...ring, open(m, me, source) { if (testing) setTesting(false); arena.endShow(); ring.halt(); showing = m; document.body.classList.add('show'); $('say').hidden = $('cams').hidden = $('hist').hidden = true; draw(); ring.open(m, me, source); } }, keep: () => !!entry && store.save(store.newId(), entry),
   idle(quiet) { endShow(); if (!$('clock').hidden || entry) { matchControls(false); if (!quiet || entry) fresh(store.draft.get() || STARTERS.scuttler()); entry = null; } },
 });
-window.lab = { get contest() { return contest; }, get showing() { return arena.showing; }, arena, get design() { return design; }, camera, use, STARTERS };
+window.lab = { ring, get contest() { return contest; }, get showing() { return arena.showing; }, arena, get design() { return design; }, camera, use, STARTERS };

@@ -1,13 +1,13 @@
 // Changes to a design, with no page code. Every function edits the design it is given.
-import { add, sub, dot, len, unit, axes, FRAMES, locate, place } from './zook.js';
+import { add, sub, dot, len, unit, axes, FRAMES, locate, place, ACTS, MAX_ACTS, MAX_REACH, newAct, actPart } from './zook.js';
 import { newPart } from './designs.js';
 import { FITS, MAX_PICTURES, isKey, jpegSize, keyFor } from './pictures.js';
 
 // Still parts cost next to nothing. Moving ones each need joints that the server has to work out, so they have their own limit.
 export const MAX_PARTS = 100, MAX_MOVING = 24, OLD_MAX = 40; // Zooks up to the old size could have any number moving, and still can
-export const FULL = `A Zook can have up to ${MAX_PARTS} parts, and ${MAX_MOVING} of them can move.`;
+export const FULL = `A Zook can have up to ${MAX_PARTS} parts. ${MAX_MOVING} of them can move and ${MAX_ACTS} can have an action.`;
 export const moving = parts => parts.filter(p => p.move !== 'none').length;
-const fits = (d, extra) => d.parts.length + extra.length <= MAX_PARTS && (!moving(extra) || moving(d.parts) + moving(extra) <= MAX_MOVING);
+const fits = (d, extra) => acting(d.parts) + acting(extra) <= MAX_ACTS && d.parts.length + extra.length <= MAX_PARTS && (!moving(extra) || moving(d.parts) + moving(extra) <= MAX_MOVING);
 export const get = (d, id) => d.parts.find(p => p.id === id);
 export const root = d => d.parts.find(p => p.parent == null);
 export const kids = (d, p) => d.parts.filter(c => c.parent === p.id);
@@ -25,9 +25,10 @@ function carry(d, p, change) {
   for (const [c, k] of held) shift(d, c, sub(ax2.reduce((q, [v, s], i) => add(q, v, k[i] * s), m2), c.a));
 }
 const SAME = ['w', 'd', 'square', 'point', 'colour', 'colour2', 'pattern', 'move', 'kind', 'image', 'fit', 'ratio'];
-const mirrored = p => ({ ...Object.fromEntries(SAME.map(k => [k, p[k]])), a: flip(p.a), b: flip(p.b), twist: -p.twist, path: p.path.map(q => [...q]) });
+const mirroredAct = a => a && { ...a, to: flip(a.to), angle: a.axis ? -a.angle : a.angle };
+const mirrored = p => ({ ...Object.fromEntries(SAME.map(k => [k, p[k]])), a: flip(p.a), b: flip(p.b), twist: -p.twist, path: p.path.map(q => [...q]), act: mirroredAct(p.act) });
 function match(d, p) {
-  for (const q of tree(d, p)) { const t = q.twin && get(d, q.twin); if (t) carry(d, t, x => Object.assign(x, mirrored(q))); }
+  for (const q of tree(d, p)) { const t = q.twin && get(d, q.twin); if (t) carry(d, t, x => { Object.assign(x, mirrored(q)); if (!x.act) delete x.act; }); }
 }
 export function change(d, p, fn, linked = true) { carry(d, p, fn); if (linked) match(d, p); }
 export function moveBase(d, p, to, linked = true) { shift(d, p, sub(to, p.a)); if (linked) match(d, p); }
@@ -35,7 +36,7 @@ export function moveBase(d, p, to, linked = true) { shift(d, p, sub(to, p.a)); i
 function duplicate(d, p, make) {
   const ids = new Map(); let id = nextId(d);
   const all = tree(d, p); all.forEach(q => ids.set(q.id, id++));
-  return all.map(q => { const c = { ...q, ...make(q), id: ids.get(q.id), parent: ids.get(q.parent) ?? q.parent }; delete c.twin; c.path = c.path.map(x => [...x]); return c; });
+  return all.map(q => { const c = { ...q, ...make(q), id: ids.get(q.id), parent: ids.get(q.parent) ?? q.parent }; delete c.twin; c.path = c.path.map(x => [...x]); if (c.act) c.act = { ...c.act, to: [...c.act.to] }; else delete c.act; return c; });
 }
 const pair = (xs, ys) => xs.forEach((x, i) => { x.twin = ys[i].id; ys[i].twin = x.id; });
 const half = p => ({ phase: (p.phase + 0.5) % 1 });
@@ -91,8 +92,19 @@ function onSkin(p, q) {
 export function setMove(d, p, move, linked = true) {
   const more = p.move === 'none' && move !== 'none' ? linked && p.twin && get(d, p.twin)?.move === 'none' ? 2 : 1 : 0;
   if (more && moving(d.parts) + more > MAX_MOVING) return false;
-  change(d, p, q => { q.move = move; }, linked); return true;
+  change(d, p, q => { q.move = move; }, linked);
+  const top = actPart(p, Object.fromEntries(d.parts.map(q => [q.id, q]))); if (top !== p && p.act) { const act = p.act; setAct(d, p, null, linked); if (!top.act) setAct(d, top, act, linked); } // a lower leg's action goes to the part above it
+  return true;
 }
+// Gives a part an action, changes it (act holds just the changes), or takes it away (null). False if the Zook has too many.
+export const acting = parts => parts.filter(p => p.act).length;
+export function setAct(d, p, act, linked = true) {
+  if (p.parent == null) return false;
+  const more = act && !p.act ? linked && p.twin && !get(d, p.twin)?.act ? 2 : 1 : 0; if (more && acting(d.parts) + more > MAX_ACTS) return false;
+  change(d, p, q => { if (act) q.act = { ...newAct(), ...q.act, ...act }; else delete q.act; }, linked); return true;
+}
+// The nearest part, from this one up towards the body, that carries it along when it acts.
+export function actor(d, p) { for (let q = p; q && q.parent != null; q = get(d, q.parent)) if (q.act) return q; return null; }
 // Whether several parts can all be mirrored.
 export const canMirror = (d, list) => fits(d, list.flatMap(p => tree(d, p)));
 // Swaps the body's frame. Legs keep their feet where they were and only their roots move; anything still is carried along.
@@ -145,6 +157,11 @@ export function clean(raw) {
       if (Array.isArray(p.path) && p.path.length >= 3 && p.path.length <= 24) o.path = p.path.map(q => [num(q[0], -1, 1, 0), num(q[1], -1, 1, 0)]);
       if (isKey(p.image)) Object.assign(o, { image: p.image, fit: one(p.fit, FITS), ratio: num(p.ratio, 0.1, 10, 1) });
       if (o.parent == null && Object.hasOwn(FRAMES, p.frame) && FRAMES[p.frame].at) o.frame = p.frame;
+      if (p.act && typeof p.act === 'object' && o.parent != null) {
+        const a = p.act, to = Array.isArray(a.to) && a.to.length === 3 && a.to.every(Number.isFinite) ? a.to.map(v => num(v, -MAX_REACH, MAX_REACH, 0)) : [0, 0, 0.35], l = len(to);
+        o.act = { kind: one(a.kind, Object.keys(ACTS)), to: l < 0.05 ? [0, 0, 0.35] : l > MAX_REACH ? to.map(v => v * MAX_REACH / l) : to, axis: num(a.axis, 0, 2, 0) | 0, angle: num(a.angle, -2.8, 2.8, 1.4), power: num(a.power, 0, 1, 0.6), delay: num(a.delay, 0, 0.6, 0) };
+        if (Math.abs(o.act.angle) < 0.1) o.act.angle = 0.1;
+      }
       if (p.twin) o.twin = +p.twin; return o;
     });
     const by = new Map(parts.map(p => [p.id, p]));
@@ -154,6 +171,7 @@ export function clean(raw) {
       if (p.twin && by.get(p.twin)?.twin !== p.id) delete p.twin;
     }
     if (parts.length > OLD_MAX) { let n = 0; for (const p of parts) if (p.move !== 'none' && ++n > MAX_MOVING) p.move = 'none'; }
+    { let n = 0; for (const p of parts) if (p.act && ++n > MAX_ACTS) delete p.act; }
     const images = {}, keys = pictureKeys({ parts });
     for (const p of parts) if (keys.indexOf(p.image) >= MAX_PICTURES) { delete p.image; delete p.fit; delete p.ratio; }
     for (const k of keys.slice(0, MAX_PICTURES)) if (raw.images && Object.hasOwn(raw.images, k) && jpegSize(raw.images[k]) && keyFor(raw.images[k]) === k) images[k] = raw.images[k];

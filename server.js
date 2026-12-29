@@ -10,6 +10,7 @@ import { pictureStore } from './server-pictures.js';
 import { STARTERS } from './public/designs.js';
 import { EVENTS, MAX_PLAYERS, eventsFor, pairUp, points } from './public/contest.js';
 import { heats } from './heats.js';
+import { fights } from './fights.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url)), PUBLIC = path.join(here, 'public'), NM = path.join(here, 'node_modules');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
@@ -33,7 +34,7 @@ export function start({ port = 0, speed = 1, patience } = {}) { // speed > 1 sho
   });
 
   // ---------- physics ----------
-  const lab = heats({ patience });
+  const lab = heats({ patience }), final = fights({ stall: patience, speed });
   async function work(req, send) { // a heat worked out by a player's browser
     const id = req.url.slice(6); if (!lab.wants(id)) { req.resume(); return send(410, 'Not needed'); }
     try {
@@ -84,12 +85,17 @@ export function start({ port = 0, speed = 1, patience } = {}) { // speed > 1 sho
       const show = await shows[i]; if (stopped()) return;
       if (!show) { announce(room, { type: 'error', text: 'That contest could not be run, so nobody scores.' }); continue; }
       room.round = i + 1;
-      room.show = { type: 'show', round: i + 1, rounds: events.length, names: E.map(e => e.name), designs: E.map(e => e.design), ...show, startsAt: Date.now() + wait(6) };
+      room.show = { type: 'show', round: i + 1, rounds: events.length + 1, names: E.map(e => e.name), designs: E.map(e => e.design), ...show, startsAt: Date.now() + wait(6) };
       announce(room, room.show);
       await new Promise(r => { room.timer = setTimeout(r, wait(6 + show.time + 7)); });
       if (stopped()) return;
       show.points.forEach((n, k) => { E[k].points += n; }); room.log.push({ event: show.event, results: show.results, points: show.points });
     }
+    room.round = events.length + 1; // the deathmatch, live: one player's browser runs it for everyone
+    const fight = await final.run({ present: () => here(room), entry: p => E.indexOf(p.entry), count: E.length, say, stopped, open: (m, quiet) => { room.show = { ...m, round: room.round, rounds: room.round, names: E.map(e => e.name), designs: E.map(e => e.design) }; if (!quiet) announce(room, room.show); }, hold: f => { room.fight = f; } });
+    room.fight = null; if (stopped()) return;
+    if (!fight) announce(room, { type: 'error', text: 'The deathmatch could not be run, so nobody scores.' });
+    else { fight.points.forEach((n, k) => { E[k].points += n; }); room.log.push({ event: 'fight', ...fight }); announce(room, { type: 'fought', ...fight }); await new Promise(r => { room.timer = setTimeout(r, wait(4)); }); if (stopped()) return; }
     room.phase = 'over'; room.show = null; room.players = room.players.filter(p => !p.left); for (const p of room.players) p.ready = false; update(room);
   }
 
@@ -104,7 +110,7 @@ export function start({ port = 0, speed = 1, patience } = {}) { // speed > 1 sho
       if (!room) return no('There is no match with that code. It may have ended.');
       const back = room.players.find(p => p.token === m.token);
       if (back) { if (back.ws && back.ws !== ws) { back.ws.seat = null; back.ws.close(4000, 'Opened somewhere else'); } back.left = false; sit(ws, room, back); say(back, { type: 'seat', code: room.code, token: back.token, design: pictures.pack(back, back.design, true) }); update(room); // the seat goes first, as it carries the Zook they were building
-        if (room.show && room.phase === 'contest') say(back, room.show); return; }
+        if (room.show && room.phase === 'contest') { say(back, room.show); room.fight?.back(back); } return; }
       if (room.phase === 'build' || room.phase === 'contest') return no('That match has already started. You can join when it finishes.');
       if (room.players.length >= MAX_PLAYERS) { const gone = room.players.findIndex(p => !p.ws); if (gone < 0) return no(`That match already has ${MAX_PLAYERS} players.`); room.players.splice(gone, 1); }
       enter(ws, room, m);
@@ -117,6 +123,8 @@ export function start({ port = 0, speed = 1, patience } = {}) { // speed > 1 sho
       else if (room.phase === 'over') { p.ready = !!m.ready; if (here(room).length >= 2 && here(room).every(q => q.ready)) build(room); else update(room); }
     },
     leave(ws, m, room, p) { ws.seat = null; gone(room, p, true); },
+    trial(ws, m, room, p) { room.fight?.trial(p, m.ms); },
+    fought(ws, m, room, p) { room.fight?.done(p, m.results); },
     ping() {},
   };
   // The contests begin early once everyone is finished. Someone who left for good isn't waited for, but someone who lost their connection is.
@@ -129,7 +137,7 @@ export function start({ port = 0, speed = 1, patience } = {}) { // speed > 1 sho
     say(p, { type: 'seat', code: room.code, token: p.token, design: null }); update(room);
   }
   function gone(room, p, left) {
-    p.ws = null;
+    p.ws = null; room.fight?.lost(p);
     // In the lobby or after a match the seat opens up again. Mid-match the Zook carries on without its builder, who can come back.
     if (left && (room.phase === 'lobby' || room.phase === 'over')) room.players = room.players.filter(q => q !== p); else p.left = left;
     if (!room.players.length || (left && room.players.every(q => !q.ws))) return close(room);
@@ -140,9 +148,13 @@ export function start({ port = 0, speed = 1, patience } = {}) { // speed > 1 sho
   wss.on('connection', (ws, req) => {
     // Only this site's own pages may open a match connection.
     try { if (req.headers.origin && new URL(req.headers.origin).host !== req.headers.host) return ws.close(4003, 'Wrong site'); } catch { return ws.close(4003, 'Wrong site'); }
-    let budget = 40, refill = Date.now(); ws.alive = true; ws.on('pong', () => { ws.alive = true; }); ws.on('error', () => {});
-    ws.on('message', data => {
-      const t = Date.now(); budget = Math.min(40, budget + (t - refill) / 100); refill = t; if (--budget < 0) return ws.close(4008, 'Too many messages');
+    let budget = 40, refill = Date.now(), live = 90, filled = refill; ws.alive = true; ws.on('pong', () => { ws.alive = true; }); ws.on('error', () => {});
+    ws.on('message', (data, binary) => {
+      const t = Date.now();
+      if (binary) { // the deathmatch: controls and snapshots, with an allowance of their own
+        live = Math.min(90, live + (t - filled) * 0.06); filled = t; const s = ws.seat; if (live < 1 || !s) return; live--; s.room.touched = t; s.room.fight?.data(s.p, data); return;
+      }
+      budget = Math.min(40, budget + (t - refill) / 100); refill = t; if (--budget < 0) return ws.close(4008, 'Too many messages');
       let m; try { m = JSON.parse(data); } catch { return; }
       if (!m || !Object.hasOwn(handlers, m.type)) return;
       const s = ws.seat; if (m.type === 'create' || m.type === 'join') { if (!s) handlers[m.type](ws, m); return; }

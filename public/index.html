@@ -26,7 +26,7 @@ button:hover{background:#6440b3}button:disabled{opacity:.45;cursor:default}
 button[aria-pressed=true]{background:var(--lime);color:var(--deep)}
 button small{display:block;font-size:13px;font-weight:400}
 #go{width:100%;min-height:54px;font-size:20px;font-weight:800;background:var(--hot);color:var(--deep);margin-top:10px}#go:hover{background:#ff7a5b}
-.g2,.g3,.g4{display:grid;gap:7px;grid-template-columns:1fr 1fr}.g3{grid-template-columns:repeat(3,1fr)}.g4{grid-template-columns:repeat(4,1fr)}.g3 button,.g4 button{padding:6px 4px}
+.g2,.g3,.g4{display:grid;gap:7px;grid-template-columns:1fr 1fr}.g3{grid-template-columns:repeat(3,1fr)}.g4{grid-template-columns:repeat(4,1fr)}.g3 button,.g4 button{padding:6px 4px}#tabs{grid-template-columns:repeat(4,1fr)}
 :focus-visible{outline:3px solid #fff;outline-offset:2px}.bar :focus-visible{outline-color:var(--hot)}
 label.s{display:grid;grid-template-columns:1fr auto;margin-top:7px}label.s output{color:var(--lime);font-variant-numeric:tabular-nums}
 input[type=range]{grid-column:1/-1;width:100%;height:28px;margin:0;accent-color:var(--lime)}
@@ -65,6 +65,10 @@ h3{font-size:18px;margin:14px 0 6px}
 .tag{position:absolute;left:0;top:0;padding:3px 10px;border-radius:11px;border:2px solid;background:var(--deep);font-size:15px;white-space:nowrap;pointer-events:none}
 #board{position:absolute;left:14px;top:14px;width:250px;padding:6px 12px;border-radius:14px;background:var(--deep);font-size:15px;pointer-events:none}#board p{display:grid;grid-template-columns:12px 1fr auto;gap:8px;align-items:center;margin:0;padding:4px 0}#board i{width:12px;height:12px;border-radius:4px}#board span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#board b{font-weight:500;color:var(--soft);font-variant-numeric:tabular-nums}#board .me span{font-weight:800;color:var(--lime)}
 #watch{right:14px;bottom:14px}
+.tag .life{display:block;height:5px;margin:2px -4px 1px;border-radius:3px}.hurt{position:absolute;font-size:24px;font-weight:800;color:var(--hot);-webkit-text-stroke:5px var(--deep);paint-order:stroke fill;pointer-events:none;animation:hurt .9s ease-out forwards}@keyframes hurt{to{transform:translateY(-46px);opacity:0}}@media(prefers-reduced-motion:reduce){.hurt{animation:none}}
+#stage.brawl{left:278px;right:14px;transform:none;margin-inline:auto;width:fit-content;max-width:none}@media(max-width:760px){#stage.brawl{left:14px}}
+#board .gone{opacity:.5}#stage.small h2{font-size:22px}#stage.small h2:empty{display:none}#stage.small{padding:8px 18px}
+#vital{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);width:min(420px,calc(100% - 28px));padding:10px 14px;border-radius:16px;background:var(--deep);pointer-events:none}#vital div{height:16px;border-radius:8px;background:#ffffff26;overflow:hidden}#vital i{display:block;height:100%;border-radius:8px;background:var(--lime)}#vital #charge{background:#ffb300}#vital div+div{height:10px;margin-top:6px}#vital.set #charge{background:var(--hot)}#vital p{display:flex;justify-content:space-between;gap:10px;margin:7px 0 0;font-size:14px;color:var(--soft)}
 #link{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:var(--hot);color:var(--deep);padding:10px 18px;border-radius:14px;margin:0;font-weight:500}
 body.show{grid-template-columns:1fr;grid-template-rows:1fr}body.show aside{display:none}
 #table{overflow-x:auto;margin-bottom:14px}#table table{width:100%;border-collapse:collapse;font-size:15px}#table td,#table thead th{white-space:nowrap}#table th,#table td{padding:8px;border-bottom:1px solid var(--mid);text-align:left;vertical-align:top;font-variant-numeric:tabular-nums}#table thead th{color:var(--soft);font-weight:500}#table tbody th{font-weight:500;overflow-wrap:anywhere;min-width:90px}#table small{display:block;color:var(--soft)}#table .won small{color:var(--lime)}#table td.total{font-size:26px;font-weight:800;line-height:1.1;color:var(--lime)}#table .me th{font-weight:800;color:var(--lime)}
@@ -85,6 +89,7 @@ body.show{grid-template-columns:1fr;grid-template-rows:1fr}body.show aside{displ
 <div id="stage" hidden><h2 id="event"></h2><p id="banner" role="status"></p></div><div id="count" hidden></div>
 <div id="tags" hidden></div><div id="board" hidden></div>
 <div class="bar" id="watch" hidden><button data-w="all">Everyone</button><button data-w="me">My Zook</button></div>
+<div id="vital" hidden><div role="img" aria-label="Your health"><i id="health"></i></div><div role="img" aria-label="Your action"><i id="charge"></i></div><p><span>W A S D to move, left click for your action</span><b id="fighttime"></b></p></div>
 <p id="link" hidden>Connection lost. Reconnecting…</p>
 <p id="say" role="status">Loading the 3D engine…</p></div>
 <aside>
@@ -96,8 +101,8 @@ body.show{grid-template-columns:1fr;grid-template-rows:1fr}body.show aside{displ
 <button id="go">Test</button>
 <section id="testing" hidden>
 <h2>Contest</h2><div class="g2" id="events"></div>
-<div class="g2" style="margin-top:10px"><button id="again">Run again</button><button id="hover" aria-pressed="false">Hover</button></div>
-<p class="note">Your Zook is on its own now. It heads for its task by itself, so how you built it is all that counts. Hover lifts it up so you can watch its legs.</p>
+<div class="g2" id="rerun" style="margin-top:10px"><button id="again">Run again</button><button id="hover" aria-pressed="false">Hover</button></div>
+<p class="note" id="testnote">Your Zook is on its own now. It heads for its task by itself, so how you built it is all that counts. Hover lifts it up so you can watch its legs.</p>
 <h2>Last runs</h2><div id="runs"></div>
 </section>
 <div id="edit"><section id="building">
@@ -108,9 +113,10 @@ body.show{grid-template-columns:1fr;grid-template-rows:1fr}body.show aside{displ
 <select id="which" aria-label="Selected part"></select>
 <div class="g3" id="ops" style="margin-top:7px"><button id="copy">Copy</button><button id="mirror">Mirror</button><button id="del">Delete</button></div>
 <p class="note" id="groupnote" hidden></p>
-<div class="g3" id="tabs" style="margin-top:14px"><button data-t="shape">Shape</button><button data-t="motion">Motion</button><button data-t="colour">Colour</button></div>
+<div class="g3" id="tabs" style="margin-top:14px"><button data-t="shape">Shape</button><button data-t="motion">Motion</button><button data-t="action">Action</button><button data-t="colour">Colour</button></div>
 <div id="shape"></div>
 <div id="motion"><div id="whole"></div><div id="limb"></div></div>
+<div id="action"></div>
 <div id="colour"><div id="swatches" style="margin-top:12px"></div><h2>Picture</h2><input type="file" id="file" accept="image/*" hidden><button id="upload" style="width:100%">Upload a picture</button>
 <div id="fitted" hidden><p class="note">Where it shows on this part</p><div class="g2" id="fits"></div><button id="unpicture" style="width:100%;margin-top:7px">Remove picture</button></div>
 <p class="note">Pictures come from your computer and take the place of the colour. In a match, the other players see them too.</p>
