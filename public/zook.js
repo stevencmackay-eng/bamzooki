@@ -15,7 +15,7 @@ export const WORLD_GROUPS = (WORLD << 16) | 0xffff;
 const zookGroups = team => { const me = 2 << team; return (me << 16) | (0xffff & ~me); }; // a Zook's own parts pass through each other, but not through another team's
 
 // Motor strength. Softer legs sag; much stiffer ones make four-legged Zooks topple.
-export const TUNING = { stiffness: 60000, damping: 500, spiderStiffness: 200000, spiderDamping: 900, swivelStiffness: 3000, swivelDamping: 100, socketMass: 1.5, socketInertia: 0.2, grip: 1.4, density: 42, steadiness: 8, iterations: 16, maxTurn: 25, furthest: 2.96, topSpin: 80, jump: 4.5, solids: 16, limbSolids: 4 };
+export const TUNING = { stiffness: 60000, damping: 500, spiderStiffness: 200000, spiderDamping: 900, swivelStiffness: 3000, swivelDamping: 100, socketMass: 1.5, socketInertia: 0.2, grip: 1.4, density: 42, steadiness: 8, iterations: 16, maxTurn: 25, furthest: 2.96, topSpin: 80, jump: 4.5, pace: 2.2, weakest: 0.42, solids: 16, limbSolids: 4 };
 
 export const add = (p, q, k = 1) => [p[0] + q[0] * k, p[1] + q[1] * k, p[2] + q[2] * k];
 export const sub = (p, q) => add(p, q, -1);
@@ -197,6 +197,15 @@ function crowded(list, most) {
   return left.filter(s => s.all.length > 1).map(s => { for (const q of s.all) if (q !== s.from) q.gone = true; return { b: s.b, part: s.part, from: s.from, mass: s.mass, grip: s.grip, pts: s.all.flatMap(q => q.pts) }; });
 }
 
+// ---------- muscle ----------
+// hans's rule: faster legs push less hard. Every limb has the same muscle, to spend on speed or on force. Up to an ordinary walking
+// pace it has its full strength, and past that it loses strength as the foot is told to move faster. The physics can't cap a motor, so
+// the foot grips less instead: a leg can't push or pull harder than its foot holds on. The power of 1.5 comes from measuring: a
+// Spindle at twice its usual speed then pushes about half as hard, and races as well as before.
+export const footSpeed = (part, speed) => part.path.reduce((n, p, i, all) => { const q = all[(i + 1) % all.length]; return n + Math.hypot(q[0] - p[0], q[1] - p[1]); }, 0) * speed; // metres a second
+export const strength = (part, speed) => clamp((TUNING.pace / Math.max(footSpeed(part, speed), 0.01)) ** 1.5, TUNING.weakest, 1);
+const gripFor = k => Math.max(0, (TUNING.grip + 1) * k - 1); // against ground of grip 1, k times the usual hold: the physics takes the middle of the two
+
 const reachOf = P => Math.sqrt(P.reduce((q, _, i) => i % 3 ? q : Math.max(q, P[i] ** 2 + P[i + 1] ** 2 + P[i + 2] ** 2), 0));
 export const FOUL = 'Bad faith tactics detected', FLIGHT = 5; // hans's rule: more than this many seconds off the ground, and a Zook is out
 
@@ -235,7 +244,7 @@ export class Zook {
       this.acts.push({ act, j, link: this.joints.at(-1), body: b, far: punch ? far : act.angle, lever, phase: 'rest', t: 0 }); return b;
     };
     const mid = add(root.a, sub(root.b, root.a), 0.5);
-    const made = []; // the solids to build, in order
+    this.power = new Map(); const made = []; // the solids to build, in order
     const visit = p => {
       const j = joint[p.id], acts = actions && p.act && p !== root && j?.role !== 'knee' && this.acts.length < MAX_ACTS; let b;
       const on = acts ? mount(p, this.partBody[p.parent]) : this.partBody[p.parent];
@@ -250,10 +259,11 @@ export class Zook {
       }
       this.partBody[p.id] = b;
       const solids = hulls(p), size = len(sub(p.b, p.a)) / 2;
+      const power = this.power.set(p.id, j ? strength(j.r.part, design.speed) : this.power.get(p.parent) ?? 1).get(p.id); // see muscle
       const foot = j && (j.role === 'knee' || !j.r.two), mass = clamp(4.19 * size * p.w * p.d * T.density, p === root ? 4 : acts && !j ? 1.5 : j ? 0.6 : 0.05, 30); this.mass = (this.mass || 0) + mass;
       for (const solid of solids) {
         const pts = solid.flatMap(q => sub(q, b.origin)); b.pts.push(...pts);
-        made.push({ b, part: p, pts, mass: mass / solids.length, grip: foot || (acts && !j) || this.sticky?.has(p.parent) ? T.grip : 0.5 });
+        made.push({ b, part: p, pts, mass: mass / solids.length, grip: foot || (acts && !j) || this.sticky?.has(p.parent) ? gripFor(power) : Math.min(0.5, gripFor(power)) });
       }
       if (foot || (acts && !j) || this.sticky?.has(p.parent)) (this.sticky ??= new Set()).add(p.id);
       for (const c of parts) if (c.parent === p.id) visit(c);

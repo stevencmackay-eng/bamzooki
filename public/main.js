@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import RAPIER from 'rapier';
-import { STEP, FOUL, FLIGHT, axes, lowest, add, sub, len, rig, hull, unit, dot, cross, FRAMES, ACTS, MAX_REACH, SPIN_TIME, acted, actPart, cooldown } from './zook.js';
+import { STEP, FOUL, FLIGHT, axes, lowest, add, sub, len, rig, hull, unit, dot, cross, FRAMES, ACTS, MAX_REACH, SPIN_TIME, strength, acted, actPart, cooldown } from './zook.js';
 import { STARTERS, LIBRARY } from './designs.js';
 import * as E from './edit.js';
 import { art, adopt, MAX_PICTURES } from './pictures.js';
@@ -203,12 +203,17 @@ function pick(id, more = false) { // with `more`, adds a part to the selection o
   else { if (sel().parent != null) also.add(picked); picked = id; }
   point = 0; refresh();
 }
+// Says how hard the legs can push at their present speed.
+function power() {
+  const all = design.parts.filter(p => p.move !== 'none' && p.path && p.parent != null).map(p => Math.round(strength(p, design.speed) * 100)), lo = Math.min(...all), hi = Math.max(...all); if (!$('power')) return;
+  $('power').textContent = !all.length ? 'Give a part some movement to see how hard it can push.' : `Pushing strength: ${lo === hi ? lo : `${lo}% to ${hi}`}%. ${lo < 100 ? 'These legs move so fast that they push less hard. Slow the cycle or shorten the steps to get strength back.' : 'Legs that move faster than a brisk walk push less hard.'}`;
+}
 const live = new Set(); // sliders on show, refreshed while something is dragged
 function slider(host, name, min, max, step, read, set, show = v => v.toFixed(2)) {
   const l = document.createElement('label'), id = host.id + '-' + name.replace(/\W+/g, '-').toLowerCase(); l.className = 's';
   l.innerHTML = `<span>${name}</span><output></output><input type="range" id="${id}" min="${min}" max="${max}" step="${step}">`;
   const i = l.querySelector('input'), o = l.querySelector('output'), sync = () => { i.value = read(); o.textContent = show(read()); };
-  i.oninput = () => { begin(); set(+i.value); o.textContent = show(+i.value); draw(); }; i.onchange = () => { commit(); panel(true); }; sync(); live.add(sync); host.append(l);
+  i.oninput = () => { begin(); set(+i.value); o.textContent = show(+i.value); draw(); power(); }; i.onchange = () => { commit(); panel(true); }; sync(); live.add(sync); host.append(l);
 }
 const cm = v => Math.round(v * 100) + ' cm', pc = v => Math.round(v * 100) + '%';
 function panel(quick = false) {
@@ -237,6 +242,7 @@ function panel(quick = false) {
 
   const W = $('whole'); W.innerHTML = '<h2>Whole Zook</h2>';
   slider(W, 'Cycle speed', 0.3, 4, 0.05, () => design.speed, v => { design.speed = v; }, v => v.toFixed(2) + ' steps/s');
+  W.insertAdjacentHTML('beforeend', '<p class="note" id="power"></p>'); live.add(power); power();
   slider(W, 'Turn sharpness', 0, 2, 0.05, () => design.sharp, v => { design.sharp = v; });
   const L = $('limb'); L.innerHTML = '<h2>This part</h2>';
   if (isRoot) L.insertAdjacentHTML('beforeend', '<p class="note">The body has no movement of its own. Pick a leg to change how it steps.</p>');

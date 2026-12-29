@@ -18,7 +18,7 @@ npm test
 
 | File | What it does |
 | --- | --- |
-| `public/zook.js` | Physics for any design: joints, foot paths and steering |
+| `public/zook.js` | Physics for any design: joints, foot paths, muscle (faster legs push less hard) and steering |
 | `public/contest.js` | The contests, their rules, scores and recordings. Used by matches and by practice runs |
 | `public/fight.js` | The deathmatch: rules, damage, rocks, crumbling ground, Zooks that steer themselves, and snapshots |
 | `public/fight-worker.js` | Runs a deathmatch in real time in one player's browser |
