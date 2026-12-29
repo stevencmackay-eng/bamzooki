@@ -6,7 +6,7 @@ import { promisify } from 'node:util';
 import { inflateRaw } from 'node:zlib';
 import { Worker } from 'node:worker_threads';
 import { EVENTS, FPS } from './public/contest.js';
-const inflate = promisify(inflateRaw), STATES = ['done', 'fell', 'stuck', 'late', 'won', 'lost', 'draw', 'broke'];
+const inflate = promisify(inflateRaw), STATES = ['done', 'fell', 'stuck', 'late', 'won', 'lost', 'draw', 'broke', 'foul'];
 
 export async function check(event, count, heat, data) { // keeps only a well-formed recording, or throws
   const { limit } = EVENTS[event], num = (v, lo, hi) => { if (typeof v !== 'number' || !(v >= lo && v <= hi)) throw new Error('Bad heat'); return v; };
