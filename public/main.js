@@ -336,7 +336,7 @@ const cube = viewCube($('cube'), snap, (across, down) => { // dragging the cube 
 // Nobody steers. Each Zook faces its task and heads for it by itself; the design decides how well it goes.
 const arena = makeArena({ R: RAPIER, scene, camera, orbit, canvas, floor, shape, material, adopt });
 let contest = null, hovering = false, runs = [];
-const spar = () => ({ ...STARTERS.scuttler(), name: 'Scuttler' }); // someone to push against in sumo practice
+const spar = () => ({ ...STARTERS.scuttler(), name: 'Scuttler' }); // someone to push against in sumo, or pull against in tug of war
 function spawn() { hovering = false; press($('hover'), false); contest = arena.stage(event, EVENTS[event].pairs ? [design, spar()] : [design], undefined, true); }
 function log(r) { runs.unshift({ name: design.name, text: `${EVENTS[event].name} ${describe(event, r)}`, good: EVENTS[event].pairs ? r.state === 'won' : !!r.time }); runs.length = Math.min(runs.length, 6); showRuns(); }
 function showRuns() { $('runs').replaceChildren(...runs.map(r => { const p = document.createElement('p'), n = document.createElement('span'), t = document.createElement(r.good ? 'b' : 'span'); n.textContent = r.name; t.textContent = r.text; p.append(n, t); return p; })); if (!runs.length) $('runs').innerHTML = '<p class="note">No runs yet.</p>'; }
@@ -395,7 +395,7 @@ function hint(now) {
     if (r === 'done') return say(`${design.name} finished in ${p.time.toFixed(2)} seconds!`); if (r === 'fell') return say('Toppled! Go back and change its legs or its balance.', true);
     if (r === 'won') return say(`${design.name} beat Scuttler!`); if (r === 'lost') return say('Scuttler won this one. Try a wider or heavier Zook.', true); if (r === 'draw') return say('Nothing between them. That is a draw.');
     if (r === 'stuck') return say('It stopped getting anywhere, so the run ended.', true); if (r === 'late') return say(event === 'push' ? 'Out of time before the block got there.' : 'Out of time. Go back and give it a better step.', true);
-    return say(event === 'push' ? `${design.name} is pushing the block to the middle.` : event === 'sumo' ? 'Scuttler is the sparring partner. Push it out of the ring!' : `${design.name} is heading for the middle. Its whole body has to get in.`);
+    return say(event === 'push' ? `${design.name} is pushing the block to the middle.` : event === 'sumo' ? 'Scuttler is the sparring partner. Push it out of the ring!' : event === 'tug' ? 'Scuttler is on the other end of the rope. Pull the flag over your line!' : `${design.name} is heading for the middle. Its whole body has to get in.`);
   }
   if (placing) return say(`Click your Zook where the ${LIBRARY[placing].name.toLowerCase()} should go.`);
   if (design.parts.length === 1) return say('This is the start of your Zook. Pick a part to add to it.');
