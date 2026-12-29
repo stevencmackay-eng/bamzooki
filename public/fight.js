@@ -116,6 +116,8 @@ export class Fight {
       if (z.fallen > 2.2 && this.ground(q.x, q.z) && q.y > -0.3) { this.hurt(p, RULES.flipped, p.last && this.time - p.last.t < 5 ? p.last.by : FLIP); if (p.out === null) z.put(q.x, q.z); } // set back on its feet, for a price
     });
     this.world.step(this.events); this.events.drainContactForceEvents(e => this.contact(e)); this.time += STEP;
+    // A Zook whose physics comes apart is out at once, before it can spoil anyone else's.
+    for (const p of this.players) if (!p.gone && p.zook.bodies.some(b => { const t = b.rb.translation(); return !(Math.abs(t.x + t.y + t.z) < 1e4); })) { if (p.out === null) this.knock(p, FLIP); this.take(p); }
     const up = this.players.filter(p => p.out === null).length;
     if (!this.over && live && (up < Math.min(2, this.players.length) || this.time >= this.limit)) { this.over = true; this.ended = this.time; }
     if (this.over && this.time > this.ended + RULES.linger) this.done = true;

@@ -49,3 +49,8 @@ test('the server hands the fight on when the browser running it leaves', async (
     a.ws.close(); clearInterval(beat); assert.deepEqual((await b.until(m => m.type === 'host')).auto, [true, false]); b.send({ type: 'fought', results: [{ time: 12, health: 0, by: 1 }, { time: null, health: 30, by: null }] });
     assert.deepEqual((await b.until(m => m.type === 'fought')).points, [0, 2]); const over = await b.until(m => m.type === 'room' && m.phase === 'over'); assert.equal(over.log.at(-1).event, 'fight');
   } finally { await s.stop(); } });
+test('a Zook that breaks the physics is out, and nobody else is harmed', () => {
+  const f = new Fight(R, [STARTERS.scuttler(), STARTERS.spindle(), STARTERS.strider()], { auto: [1, 1, 1], delay: 0 }); f.rockIn = 1e9; for (let i = 0; i < 120; i++) f.step();
+  f.players[1].zook.bodies.at(-1).rb.setTranslation({ x: NaN, y: NaN, z: NaN }, true); for (let i = 0; i < 480; i++) f.step();
+  assert(f.players[1].gone && f.players[1].out !== null); for (const i of [0, 2]) { const t = f.players[i].zook.position(); assert(Number.isFinite(t.x + t.y + t.z)); assert.equal(f.players[i].out, null); } read(f.snapshot()); f.free();
+});
