@@ -8,12 +8,12 @@ import { WebSocketServer } from 'ws';
 import { clean } from './public/edit.js';
 import { pictureStore } from './server-pictures.js';
 import { STARTERS } from './public/designs.js';
-import { EVENTS, MAX_PLAYERS, eventsFor, pairUp, points } from './public/contest.js';
+import { EVENTS, MAX_PLAYERS, cleanPlan, pairUp, points, roundsFor } from './public/contest.js';
 import { heats } from './heats.js';
 import { fights } from './fights.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url)), PUBLIC = path.join(here, 'public'), NM = path.join(here, 'node_modules');
-const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.webp': 'image/webp' };
 const LIBS = { '/lib/three/': path.join(NM, 'three'), '/lib/rapier/': path.join(NM, '@dimforge/rapier3d-compat') };
 
 export function start({ port = 0, speed = 1, patience } = {}) { // speed > 1 shortens the waits, for tests
@@ -51,7 +51,7 @@ export function start({ port = 0, speed = 1, patience } = {}) { // speed > 1 sho
   const here = room => room.players.filter(p => p.ws), hostOf = room => here(room)[0];
   // `players` are the people in the match now. `entries` are the Zooks in the last contests, which stay put when someone leaves.
   const state = (room, you) => ({
-    type: 'room', code: room.code, you: room.players.indexOf(you), host: room.players.indexOf(hostOf(room)), phase: room.phase, minutes: room.minutes, endsAt: room.endsAt, round: room.round,
+    type: 'room', code: room.code, you: room.players.indexOf(you), host: room.players.indexOf(hostOf(room)), phase: room.phase, minutes: room.minutes, plan: room.plan, endsAt: room.endsAt, round: room.round,
     players: room.players.map(p => ({ name: p.name, here: !!p.ws, ready: p.ready })),
     entry: room.entries.indexOf(you.entry), entries: room.entries.map(e => ({ name: e.name, points: e.points })), log: room.phase === 'over' ? room.log : [],
   });
@@ -59,6 +59,7 @@ export function start({ port = 0, speed = 1, patience } = {}) { // speed > 1 sho
   const close = room => { clearTimeout(room.timer); rooms.delete(room.code); };
   const announce = (room, m) => { const text = JSON.stringify({ ...m, now: Date.now() }); for (const p of here(room)) if (p.ws.readyState === 1) p.ws.send(text); }; // the same for everyone, so it is only written out once
 
+  const playable = room => roundsFor(room.plan, here(room).length).length > 0; // false if only contests for pairs are chosen and the number of players is odd
   function build(room) {
     room.players = here(room); // anyone who has gone gives up their place
     Object.assign(room, { phase: 'build', endsAt: Date.now() + room.minutes * 60e3 / speed, round: 0, entries: [], log: [], show: null });
@@ -72,37 +73,45 @@ export function start({ port = 0, speed = 1, patience } = {}) { // speed > 1 sho
     const E = room.entries = room.players.map(p => p.entry = { name: p.name, key: p.token, points: 0, design: pictures.pack(p, p.design || STARTERS.blank()) }); update(room);
     const helpers = () => stopped() ? [] : here(room).map(p => ({ key: p.token, send: m => say(p, m) }));
     // One contest is made of heats: every Zook by itself in a race, or pairs in sumo and tug of war.
-    const hold = async (event, who) => {
-      const done = await Promise.all(who.map(w => lab.run(event, w.map(i => E[i].design), w.map(i => E[i].key), helpers))); if (done.includes(null)) return null;
+    const hold = async ({ event, nth, of }, who) => {
+      const start = nth === 1 ? 0 : randomInt(1, 1000) / 1000; // the same for everyone, so no Zook gets a better start
+      const done = await Promise.all(who.map(w => lab.run(event, w.map(i => E[i].design), w.map(i => E[i].key), helpers, start))); if (done.includes(null)) return null;
       const results = []; done.forEach((h, k) => h.results.forEach((r, j) => { results[who[k][j]] = r; }));
-      return { event, results, points: points(event, results), time: Math.max(...done.map(h => h.time)), heats: done.map(({ bodies, data, marks, time }, k) => ({ who: who[k], bodies, data, marks, time })) };
+      return { event, nth, of, results, points: points(event, results), time: Math.max(...done.map(h => h.time)), heats: done.map(({ bodies, data, marks, time }, k) => ({ who: who[k], bodies, data, marks, time })) };
     };
-    const events = eventsFor(E.length), races = events.filter(e => !EVENTS[e].pairs).map(e => hold(e, E.map((_, i) => [i]))); // later contests are worked out while the first one plays
-    // Sumo and tug of war pair Zooks by the points so far, so each waits for the ones before it.
-    const shows = [...races], met = [];
-    for (const e of events.slice(races.length)) shows.push(Promise.all(shows).then(all => { const who = pairUp(E.map((_, i) => all.reduce((n, c) => n + (c?.points[i] || 0), 0)), met); met.push(...who); return hold(e, who); }));
-    for (let i = 0; i < events.length; i++) {
-      const show = await shows[i]; if (stopped()) return;
+    const rounds = roundsFor(room.plan, E.length), all = E.map((_, i) => [i]); let met = [];
+    // Each contest is worked out while the one before it plays. Sumo and tug of war pair Zooks by the points they will have by then.
+    const prepare = (r, totals) => {
+      if (!r || EVENTS[r.event].live) return null; if (!EVENTS[r.event].pairs) return hold(r, all);
+      const who = pairUp(totals, met); if (who.some(([a, b]) => met.some(m => m.includes(a) && m.includes(b)))) met = []; // everyone has met, so start over
+      met.push(...who); return hold(r, who);
+    };
+    let coming = prepare(rounds[0], E.map(() => 0));
+    for (const [i, r] of rounds.entries()) {
+      const names = E.map(e => e.name), designs = E.map(e => e.design), about = { round: i + 1, rounds: rounds.length, nth: r.nth, of: r.of };
+      if (EVENTS[r.event].live) { // the deathmatch: one player's browser runs it for everyone
+        room.round = i + 1;
+        const fight = await final.run({ present: () => here(room), entry: p => E.indexOf(p.entry), count: E.length, say, stopped, open: (m, quiet) => { room.show = { ...m, ...about, names, designs }; if (!quiet) announce(room, room.show); }, hold: f => { room.fight = f; } });
+        room.fight = null; if (stopped()) return;
+        if (!fight) { announce(room, { type: 'error', text: 'The deathmatch could not be run, so nobody scores.' }); continue; }
+        fight.points.forEach((n, k) => { E[k].points += n; }); room.log.push({ event: 'fight', ...fight }); announce(room, { type: 'fought', ...fight });
+        await new Promise(r => { room.timer = setTimeout(r, wait(4)); }); if (stopped()) return; continue;
+      }
+      const show = await coming; if (stopped()) return; coming = prepare(rounds[i + 1], E.map((e, k) => e.points + (show?.points[k] || 0)));
       if (!show) { announce(room, { type: 'error', text: 'That contest could not be run, so nobody scores.' }); continue; }
-      room.round = i + 1;
-      room.show = { type: 'show', round: i + 1, rounds: events.length + 1, names: E.map(e => e.name), designs: E.map(e => e.design), ...show, startsAt: Date.now() + wait(6) };
+      room.round = i + 1; room.show = { type: 'show', ...about, names, designs, ...show, startsAt: Date.now() + wait(6) };
       announce(room, room.show);
       await new Promise(r => { room.timer = setTimeout(r, wait(6 + show.time + 7)); });
       if (stopped()) return;
       show.points.forEach((n, k) => { E[k].points += n; }); room.log.push({ event: show.event, results: show.results, points: show.points });
     }
-    room.round = events.length + 1; // the deathmatch, live: one player's browser runs it for everyone
-    const fight = await final.run({ present: () => here(room), entry: p => E.indexOf(p.entry), count: E.length, say, stopped, open: (m, quiet) => { room.show = { ...m, round: room.round, rounds: room.round, names: E.map(e => e.name), designs: E.map(e => e.design) }; if (!quiet) announce(room, room.show); }, hold: f => { room.fight = f; } });
-    room.fight = null; if (stopped()) return;
-    if (!fight) announce(room, { type: 'error', text: 'The deathmatch could not be run, so nobody scores.' });
-    else { fight.points.forEach((n, k) => { E[k].points += n; }); room.log.push({ event: 'fight', ...fight }); announce(room, { type: 'fought', ...fight }); await new Promise(r => { room.timer = setTimeout(r, wait(4)); }); if (stopped()) return; }
     room.phase = 'over'; room.show = null; room.players = room.players.filter(p => !p.left); for (const p of room.players) p.ready = false; update(room);
   }
 
   const handlers = {
     create(ws, m) {
       if (rooms.size >= 200) return say({ ws }, { type: 'refused', text: 'Too many matches are running. Try again later.' });
-      const room = { code: newCode(), phase: 'lobby', minutes: MINUTES.includes(m.minutes) ? m.minutes : 10, players: [], entries: [], log: [], round: 0, touched: Date.now() };
+      const room = { code: newCode(), phase: 'lobby', minutes: MINUTES.includes(m.minutes) ? m.minutes : 10, plan: cleanPlan(m.plan), players: [], entries: [], log: [], round: 0, touched: Date.now() };
       rooms.set(room.code, room); enter(ws, room, m);
     },
     join(ws, m) {
@@ -115,12 +124,13 @@ export function start({ port = 0, speed = 1, patience } = {}) { // speed > 1 sho
       if (room.players.length >= MAX_PLAYERS) { const gone = room.players.findIndex(p => !p.ws); if (gone < 0) return no(`That match already has ${MAX_PLAYERS} players.`); room.players.splice(gone, 1); }
       enter(ws, room, m);
     },
-    start(ws, m, room, p) { if ((room.phase === 'lobby' || (room.phase === 'over' && p.ready)) && hostOf(room) === p && here(room).length >= 2) build(room); }, // after a match, the host can start again without waiting for everyone
+    start(ws, m, room, p) { if ((room.phase === 'lobby' || (room.phase === 'over' && p.ready)) && hostOf(room) === p && here(room).length >= 2 && playable(room)) build(room); }, // after a match, the host can start again without waiting for everyone
+    plan(ws, m, room, p) { if ((room.phase === 'lobby' || room.phase === 'over') && hostOf(room) === p) { room.plan = cleanPlan(m.plan); update(room); } },
     design(ws, m, room, p) { if (room.phase === 'build') { const d = clean(m.design); if (d) { p.design = d; pictures.prune(p); } } },
     picture(ws, m, room, p) { if (room.phase === 'build') pictures.add(p, m.key, m.data); },
     ready(ws, m, room, p) {
       if (room.phase === 'build') { p.ready = !!m.ready; update(room); early(room); }
-      else if (room.phase === 'over') { p.ready = !!m.ready; if (here(room).length >= 2 && here(room).every(q => q.ready)) build(room); else update(room); }
+      else if (room.phase === 'over') { p.ready = !!m.ready; if (here(room).length >= 2 && here(room).every(q => q.ready) && playable(room)) build(room); else update(room); }
     },
     leave(ws, m, room, p) { ws.seat = null; gone(room, p, true); },
     trial(ws, m, room, p) { room.fight?.trial(p, m.ms); },

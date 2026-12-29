@@ -1,6 +1,6 @@
 // Online matches: the connection to the server and the screens around it.
 // `game` is the builder: { startBuild(design), stopBuild(), show(show, my place in it, clock), endShow(), design(), keep(), idle() }.
-import { EVENTS, MAX_PLAYERS, eventsFor, describe } from './contest.js';
+import { EVENTS, LEVELS, MAX_PLAYERS, MAX_ROUNDS, cleanPlan, roundsFor, describe } from './contest.js';
 import { trim } from './edit.js';
 import * as store from './store.js';
 const $ = id => document.getElementById(id);
@@ -30,7 +30,7 @@ export function matches(game) {
   const raw = b => { if (ws?.readyState === 1) ws.send(b); };
   const live = b => { const d = new Uint8Array(b); if (d[0] === 1) { if (hosting) game.fight.input(d[1], d[2], d[3]); } else if (!hosting) game.fight.push(b); };
   const on = {
-    seat(m) { sent = ''; pics = new Set(); code = m.code; mine = m.design; seats.set(code, m.token); history.replaceState(null, '', '#' + code); $('link').hidden = true; $('make').disabled = $('join').disabled = false; },
+    seat(m) { plan = null; sent = ''; pics = new Set(); code = m.code; mine = m.design; seats.set(code, m.token); history.replaceState(null, '', '#' + code); $('link').hidden = true; $('make').disabled = $('join').disabled = false; },
     refused(m) { if (code) seats.drop(code); home(m.text); },
     error(m) { $('banner').textContent = m.text; },
     room(m) {
@@ -59,39 +59,65 @@ export function matches(game) {
     left = true; if (ws) { const w = ws; ws = null; w.close(); } if (phase && phase !== 'lobby') game.idle(); phase = room = code = null; $('link').hidden = true;
     history.replaceState(null, '', location.pathname); shut($('lobby'), $('over')); invited(''); open($('home')); problem(text); $('make').disabled = $('join').disabled = false;
   }
-  function invited(c) { $('code-in').value = c; $('home').classList.toggle('invited', !!c); $('intro').textContent = c ? 'You’ve been invited to a match. Say who you are, then join.' : 'Build a creature against the clock, then watch it compete. Your Zook runs the contests by itself, so how you built it is what counts. Then you steer it in a deathmatch.'; }
+  function invited(c) { $('code-in').value = c; $('home').classList.toggle('invited', !!c); $('intro').textContent = c ? 'You’ve been invited to a match. Say who you are, then join.' : 'Build a creature against the clock, then watch it compete. Your Zook runs the contests by itself, so how you built it is what counts. If there is a deathmatch, you steer.'; }
   function lobby() {
-    if (phase === 'lobby') game.idle(true); open($('lobby')); const link = `${location.origin}/#${room.code}`, host = room.you === room.host, n = room.players.length, near = room.players.filter(p => p.here).length, names = eventsFor(near % 2 ? 1 : 2).map(e => EVENTS[e].name.toLowerCase());
-    $('share').value = link; $('bigcode').textContent = room.code; $('rules').textContent = `${room.minutes} minutes to build, then ${names.join(', ')} and a deathmatch, where you steer.${near % 2 ? ' An even number of players adds one-on-one sumo and tug of war.' : ''}`;
+    if (phase === 'lobby') game.idle(true); open($('lobby')); const link = `${location.origin}/#${room.code}`, host = room.you === room.host, n = room.players.length, near = room.players.filter(p => p.here).length;
+    $('share').value = link; $('bigcode').textContent = room.code; $('rules').textContent = `You get ${room.minutes} minutes to build a Zook, then it takes on the contests below.`; setup($('setup-lobby'));
     $('people').replaceChildren(...room.players.map((p, i) => el('p', p.name + (i === room.you ? ' (you)' : i === room.host ? ' (host)' : '') + (p.here ? '' : ', offline')))); if (near < 2) $('people').append(el('p', 'Waiting for someone to join…', 'note')); $('howmany').textContent = `${n} of ${MAX_PLAYERS}`;
-    $('begin').hidden = !host; $('begin').disabled = near < 2; $('begin').textContent = near < 2 ? 'Start building' : `Start building with ${near} players`; $('hold').hidden = host; $('sharing').hidden = near >= MAX_PLAYERS;
+    $('begin').hidden = !host; $('begin').disabled = near < 2 || !!blocked(); $('begin').textContent = near < 2 ? 'Start building' : `Start building with ${near} players`; $('hold').hidden = host; $('sharing').hidden = near >= MAX_PLAYERS;
+  }
+  // ---------- the match setup ----------
+  // The host ticks contests and sets how many rounds of each. Everyone else sees the same list change as they do it.
+  let plan = null, owner = false, later = null; const rows = {}, kept = {}; // plan: what the host has chosen, which runs a moment ahead of the server. kept: rounds to go back to when a contest is ticked again
+  const nearby = () => room.players.filter(p => p.here).length, rounds = n => `${n} round${n === 1 ? '' : 's'}`;
+  const blocked = () => LEVELS.every(e => !plan[e]) ? 'Pick at least one contest to start.' : nearby() >= 2 && !roundsFor(plan, nearby()).length ? `Sumo and tug of war need an even number of players, and there are ${nearby()}. Pick another contest too.` : '';
+  const tell = () => { clearTimeout(later); later = null; if (plan && owner) send({ type: 'plan', plan }); };
+  function choose(e, n) { if (!owner || plan[e] === n) return; if (n) kept[e] = n; plan = { ...plan, [e]: n }; store.plan.set(plan); later ??= setTimeout(tell, 150); phase === 'over' ? over() : lobby(); } // at most a few messages a second while the slider moves
+  for (const e of LEVELS) {
+    const row = el('div', '', 'level'), pic = el('img'), label = el('label', '', 'tick'), box = el('input'), many = el('div', '', 'many'), slide = el('input'), out = el('output'); pic.src = `levels/${e}.webp`; pic.alt = ''; pic.width = 104; pic.height = 78;
+    box.type = 'checkbox'; box.id = `level-${e}`; label.append(box, el('span', EVENTS[e].name)); Object.assign(slide, { type: 'range', min: 1, max: MAX_ROUNDS, step: 1 }); slide.setAttribute('aria-label', `Rounds of ${EVENTS[e].name.toLowerCase()}`);
+    box.onchange = () => choose(e, box.checked ? kept[e] || 1 : 0); slide.oninput = () => choose(e, +slide.value); many.append(slide, out); row.append(pic, label, many); row.title = EVENTS[e].rule; $('levels').append(row); rows[e] = { row, box, slide, out };
+  }
+  function setup(place) {
+    const mine = room.you === room.host, n = nearby(); if (!plan || !mine || !owner) plan = cleanPlan(room.plan); owner = mine;
+    if ($('setup').parentNode !== place) place.append($('setup')); $('setup').classList.toggle('guest', !mine);
+    for (const e of LEVELS) {
+      const { row, box, slide, out } = rows[e], k = plan[e], odd = !!k && !!EVENTS[e].pairs && n > 1 && n % 2 === 1; if (k) kept[e] = k; row.classList.toggle('off', !k); box.checked = !!k; box.disabled = !mine; slide.disabled = !mine || !k; slide.value = k || kept[e] || 1;
+      out.textContent = !k ? 'Off' : odd && !mine ? `${rounds(k)}, skipped` : rounds(k); out.classList.toggle('why', odd);
+    }
+    const total = roundsFor(plan, n > 1 ? n : 2).length, skip = n > 1 && n % 2 === 1 && LEVELS.some(e => EVENTS[e].pairs && plan[e]); $('setuptotal').textContent = `${rounds(total)} in all`; $('setup-over').firstElementChild.textContent = `Contests in the next match (${rounds(total)})`;
+    $('setupnote').textContent = `${mine ? 'Tick the contests you want and slide to set the rounds. Everyone here sees your choices.' : `${room.players[room.host]?.name || 'The host'} picks these.`}${skip ? ` Sumo and tug of war are one on one, so they are skipped while there are ${n} players.` : ''}`;
+    $('blocked').textContent = blocked(); $('blocked').hidden = !mine || !blocked();
   }
   function over() {
-    const { entries: E, entry: me, log } = room, order = E.map((_, i) => i).sort((a, b) => E[b].points - E[a].points || a - b), top = order.filter(i => E[i].points === E[order[0]].points); game.endShow(); open($('over'));
+    const { entries: E, entry: me, log } = room, order = E.map((_, i) => i).sort((a, b) => E[b].points - E[a].points || a - b), top = order.filter(i => E[i].points === E[order[0]].points); game.endShow(); open($('over')); setup($('setup-over'));
     $('verdict').textContent = top.length > 1 ? (E.length === 2 ? 'It’s a draw!' : `${top.map(i => i === me ? 'You' : E[i].name).join(', ')} share first place!`) : top[0] === me ? 'You win!' : `${E[top[0]].name} wins!`;
-    const table = el('table', ''), head = el('tr', ''), wrap = el('thead', ''), body = el('tbody', ''); head.append(el('th', ''), el('th', 'Points'), ...log.map(r => el('th', EVENTS[r.event].name))); wrap.append(head); table.append(wrap, body);
+    const table = el('table', ''), head = el('tr', ''), wrap = el('thead', ''), body = el('tbody', ''); const kinds = LEVELS.map(e => log.filter(r => r.event === e)).filter(l => l.length); head.append(el('th', ''), el('th', 'Points'), ...kinds.map(l => el('th', EVENTS[l[0].event].name))); wrap.append(head); table.append(wrap, body);
     for (const i of order) {
       const row = el('tr', '', i === me ? 'me' : ''); row.append(el('th', E[i].name), el('td', E[i].points, 'total'));
-      for (const r of log) { const most = Math.max(...r.points), c = el('td', describe(r.event, r.results[i]), r.points[i] && r.points[i] === most ? 'won' : ''); c.append(el('small', `+${r.points[i]}`)); row.append(c); }
+      for (const l of kinds) { // one column for each contest, with its rounds under each other
+        const c = el('td', '', EVENTS[l[0].event].live ? 'long' : ''); for (const r of l) { const most = Math.max(...r.points), d = el('div', describe(r.event, r.results[i]), r.points[i] && r.points[i] === most ? 'won' : ''); d.append(el('small', `+${r.points[i]}`)); c.append(d); } row.append(c);
+      }
       body.append(row);
     }
     $('table').replaceChildren(table);
     const p = room.players[room.you], near = room.players.filter(q => q.here), set = near.filter(q => q.ready).length;
-    $('rematch').disabled = near.length < 2; $('rematch').textContent = near.length < 2 ? 'Everyone else has left' : p.ready ? `Waiting for the others (${set} of ${near.length} ready)` : set ? `Play again (${set} of ${near.length} ready)` : 'Play again'; $('rematch').setAttribute('aria-pressed', p.ready);
+    const no = near.length > 1 && blocked(); $('rematch').disabled = near.length < 2 || !!no; $('rematch').textContent = near.length < 2 ? 'Everyone else has left' : no ? 'No contests to play' : p.ready ? `Waiting for the others (${set} of ${near.length} ready)` : set ? `Play again (${set} of ${near.length} ready)` : 'Play again'; $('rematch').setAttribute('aria-pressed', p.ready);
     $('startnow').hidden = !(room.you === room.host && p.ready && near.length > 2); $('startnow').textContent = `Start now with all ${near.length} players`;
   }
 
   $('player').value = store.name.get(); $('player').oninput = () => store.name.set($('player').value);
-  $('make').onclick = () => connect({ type: 'create', name: $('player').value, minutes: +$('minutes').value });
+  $('make').onclick = () => connect({ type: 'create', name: $('player').value, minutes: +$('minutes').value, plan: cleanPlan(store.plan.get()) });
   const join = () => { const c = $('code-in').value.toUpperCase().replace(/[^A-Z]/g, ''); if (c.length !== 5) return problem('A match code has five letters.'); code = null; connect({ type: 'join', code: c, name: $('player').value, token: seats.get(c) }); };
   $('join').onclick = join; $('code-in').onkeydown = e => { if (e.key === 'Enter') join(); };
   $('solo').onclick = () => { shut($('home')); history.replaceState(null, '', location.pathname); };
   $('online').onclick = () => { invited(''); problem(''); open($('home')); };
   $('copylink').onclick = async () => { try { await navigator.clipboard.writeText($('share').value); $('copylink').textContent = 'Copied'; } catch { $('share').select(); $('copylink').textContent = 'Press Ctrl+C'; } setTimeout(() => { $('copylink').textContent = 'Copy link'; }, 1800); };
-  $('begin').onclick = () => send({ type: 'start' });
+  const begin = () => { if (later) tell(); send({ type: 'start' }); };
+  $('begin').onclick = begin;
   $('ready').onclick = () => { push(); send({ type: 'ready', ready: !room.players[room.you].ready }); };
-  $('startnow').onclick = () => send({ type: 'start' });
-  $('rematch').onclick = () => send({ type: 'ready', ready: !room.players[room.you].ready });
+  $('startnow').onclick = begin;
+  $('rematch').onclick = () => { if (later) tell(); send({ type: 'ready', ready: !room.players[room.you].ready }); };
   $('keep').onclick = () => { $('keep').textContent = game.keep() ? 'Saved in My Zooks' : 'Could not save'; setTimeout(() => { $('keep').textContent = 'Keep my Zook'; }, 1800); };
   const leave = () => { send({ type: 'leave' }); if (code) seats.drop(code); home(); };
   $('leave1').onclick = $('leave2').onclick = leave;

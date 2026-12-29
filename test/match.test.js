@@ -1,11 +1,11 @@
 import test from 'node:test';import assert from 'node:assert/strict';import WebSocket from 'ws';import http from 'node:http';import R from '@dimforge/rapier3d-compat';
-import { start } from '../server.js';import { STARTERS } from '../public/designs.js';import { Contest, beats, eventsFor, pack, pairUp, points, record, sumoRing, unpack } from '../public/contest.js';import { jpeg } from './jpeg.js';import { keyFor } from '../public/pictures.js';
+import { start } from '../server.js';import { STARTERS } from '../public/designs.js';import { Contest, beats, cleanPlan, pack, pairUp, points, record, roundsFor, sumoRing, unpack } from '../public/contest.js';import { jpeg } from './jpeg.js';import { keyFor } from '../public/pictures.js';
 import { Zook, makeWorld, hull } from '../public/zook.js';
 await R.init();
 const player = (port, helps = false) => { const ws = new WebSocket(`ws://localhost:${port}/play`), got = [], waits = [];
   const me = { ws, got, helped: 0, open: new Promise(r => ws.on('open', r)), send: m => ws.send(JSON.stringify(m)), next: (f, from = 0) => { const h = got.slice(from).find(f); return h ? Promise.resolve(h) : new Promise((ok, no) => { const t = setTimeout(() => no(new Error('waited too long for ' + f)), 60e3); waits.push({ f, ok: m => { clearTimeout(t); ok(m); } }); }); } };
   ws.on('message', async d => { const m = JSON.parse(d);
-    if (m.type === 'work') { if (!helps) return; const { frames, ...h } = record(R, m.event, m.designs), head = Buffer.from(JSON.stringify(h)), size = Buffer.alloc(4); size.writeUInt32BE(head.length); const r = await fetch(`http://localhost:${port}/work/${m.id}`, { method: 'POST', body: Buffer.concat([size, head, await pack({ ...h, frames })]) }); if (r.status === 200) me.helped++; return; }
+    if (m.type === 'work') { if (!helps) return; const { frames, ...h } = record(R, m.event, m.designs, m.start), head = Buffer.from(JSON.stringify(h)), size = Buffer.alloc(4); size.writeUInt32BE(head.length); const r = await fetch(`http://localhost:${port}/work/${m.id}`, { method: 'POST', body: Buffer.concat([size, head, await pack({ ...h, frames })]) }); if (r.status === 200) me.helped++; return; }
     if (m.type === 'host' && helps) me.send({ type: 'fought', results: m.auto.map((_, i) => i ? { time: i, health: 0, by: 0 } : { time: null, health: 50, by: null }) });
     got.push(m); for (const w of [...waits]) if (w.f(m)) { waits.splice(waits.indexOf(w), 1); w.ok(m); } });
   return me; };
@@ -85,7 +85,24 @@ test('heats sent in by browsers are checked', async () => {
 test('scores', () => { const r = (time, gap = 0) => ({ time, gap });
   assert.deepEqual(points('sprint', [r(5), r(6), r(null, 3), r(null, 3.02)]), [3, 2, 0, 0]); assert.ok(beats('hurdles', r(null, 1), r(null, 2))); assert.ok(!beats('sprint', r(5), r(5)));
   assert.deepEqual(points('sumo', [{ state: 'won' }, { state: 'lost' }, { state: 'draw' }, { state: 'draw' }]), [2, 0, 0, 0]); assert.deepEqual(pairUp([1, 5, 3, 5]), [[1, 3], [2, 0]]);
-  assert.deepEqual(pairUp([4, 3, 2, 1], [[0, 1], [2, 3]]), [[0, 2], [1, 3]]); assert.deepEqual(pairUp([1, 0], [[0, 1]]), [[0, 1]]); assert.equal(eventsFor(8).length, 5); assert.equal(eventsFor(7).length, 3); });
+  assert.deepEqual(pairUp([4, 3, 2, 1], [[0, 1], [2, 3]]), [[0, 2], [1, 3]]); assert.deepEqual(pairUp([1, 0], [[0, 1]]), [[0, 1]]); assert.equal(roundsFor(cleanPlan(), 8).length, 6); assert.equal(roundsFor(cleanPlan(), 7).length, 4);
+  assert.deepEqual(cleanPlan({ sprint: 3, hurdles: 0, push: -1, sumo: 99, tug: '2', x: 4 }), { sprint: 3, hurdles: 0, push: 1, sumo: 1, tug: 1, fight: 1 }); });
+
+test('the host chooses the contests and rounds, and everyone sees them', async () => {
+  const s = await start({ speed: 40, patience: 60e3 }); try {
+    const { all: [a, b, c] } = await gather(s.port, ['A', 'B', 'C'], true), none = { sprint: 0, hurdles: 0, push: 0, sumo: 0, tug: 0, fight: 0 }, has = k => m => m.type === 'room' && JSON.stringify(m.plan) === JSON.stringify({ ...none, ...k });
+    b.send({ type: 'plan', plan: none }); a.send({ type: 'plan', plan: { ...none, tug: 2 } }); await b.next(has({ tug: 2 })); await c.next(has({ tug: 2 })); assert.ok(!b.got.some(has({}))); // only the host's choice counts
+    a.send({ type: 'start' }); a.send({ type: 'plan', plan: none }); await b.next(has({})); a.send({ type: 'start' }); // three players can't have a tug of war, and no contests is no match
+    a.send({ type: 'plan', plan: { ...none, sprint: 3, tug: 1, fight: 2 } }); await b.next(has({ sprint: 3, tug: 1, fight: 2 })); assert.ok(a.got.every(m => m.phase !== 'build'));
+    c.send({ type: 'leave' }); await a.next(m => phase('lobby', 2)(m) && has({ sprint: 3, tug: 1, fight: 2 })(m)); a.send({ type: 'start' }); await b.next(phase('build'));
+    a.send({ type: 'plan', plan: none }); // too late to change this match
+    a.send({ type: 'design', design: STARTERS.scuttler() }); b.send({ type: 'design', design: STARTERS.spindle() }); for (const p of [a, b]) p.send({ type: 'ready', ready: true });
+    const over = await b.next(phase('over')); assert.deepEqual(over.log.map(l => l.event), ['sprint', 'sprint', 'sprint', 'tug', 'fight', 'fight']);
+    const shows = b.got.filter(m => m.type === 'show'); assert.deepEqual(shows.map(m => [m.round, m.rounds, m.nth, m.of]), [[1, 6, 1, 3], [2, 6, 2, 3], [3, 6, 3, 3], [4, 6, 1, 1]]);
+    assert.ok(shows[0].heats[0].data !== shows[1].heats[0].data, 'a repeat round is not a copy of the first');
+    assert.deepEqual(over.entries.map(e => e.points), over.entries.map((_, i) => over.log.reduce((n, x) => n + x.points[i], 0)));
+    a.send({ type: 'plan', plan: { ...none, hurdles: 1 } }); await b.next(has({ hurdles: 1 })); // the next match can be different
+  } finally { await s.stop(); } });
 
 test('the whole body has to cross the line', () => {
   const run = d => { const c = new Contest(R, 'sprint', [d]); while (!c.over) c.step(); const p = c.players[0], out = { ...c.results()[0], tail: p.zook.tail() }; c.free(); return out; };
