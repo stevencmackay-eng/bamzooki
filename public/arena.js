@@ -54,7 +54,7 @@ export function makeArena({ R, scene, camera, orbit, canvas, floor, shape, mater
         w.forEach((i, j) => ring(r + 0.14, r + 0.34, flat(COLOURS[i % 8], 1, 2), 0.006, j ? Math.PI : 0, Math.PI, host));
         const contest = new Contest(R, event, w.map(i => designs[i])); heats.push({ who: w, contest, host, radius: r, turn: 0, actors: actors(contest, host) });
       });
-      at.extent = Math.hypot(across, rows) * gap / 2;
+      at.extent = n === 1 ? rings[0].radius : Math.hypot(across, rows) * gap / 2;
     }
     floor.position.y = 0; root.updateMatrixWorld(true); return heats[0].contest;
   }
@@ -106,7 +106,7 @@ export function makeArena({ R, scene, camera, orbit, canvas, floor, shape, mater
   function label() { // names above the Zooks, moved apart where they would cover each other
     const W = canvas.clientWidth, H = canvas.clientHeight, put = [];
     showing.tags.forEach((tag, i) => { v.copy(spot[i]); v.y += 0.85; v.project(camera); const w = tag.offsetWidth || 60; put.push({ tag, w, x: Math.max(6, Math.min(W - w - 6, (v.x + 1) / 2 * W - w / 2)), y: (1 - v.y) / 2 * H - 30, off: v.z > 1 }); });
-    put.sort((a, b) => b.y - a.y).forEach((p, i) => { for (let again = true, n = 0; again && n < 9; n++) { again = false; for (const q of put.slice(0, i)) if (!q.off && Math.abs(p.y - q.y) < 32 && p.x < q.x + q.w + 4 && q.x < p.x + p.w + 4) { p.y = q.y - 32; again = true; } } p.tag.style.visibility = p.off ? 'hidden' : ''; p.tag.style.transform = `translate(${p.x}px, ${Math.max(70, Math.min(H - 40, p.y))}px)`; });
+    put.sort((a, b) => b.y - a.y).forEach((p, i) => { for (let again = true, n = 0; again && n < 9; n++) { again = false; for (const q of put.slice(0, i)) if (!q.off && Math.abs(p.y - q.y) < 32 && p.x < q.x + q.w + 4 && q.x < p.x + p.w + 4) { p.y = q.y - 32; again = true; } } p.tag.style.visibility = p.off ? 'hidden' : ''; p.tag.style.transform = `translate(${p.x}px, ${Math.max(104, Math.min(H - 40, p.y))}px)`; });
   }
 
   // ---------- the match camera ----------

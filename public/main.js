@@ -1,9 +1,12 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import RAPIER from 'rapier';
-import { STEP, skin, axes, lowest, add, sub, len, rig } from './zook.js';
+import { STEP, axes, lowest, add, sub, len, rig, hull, FRAMES } from './zook.js';
 import { STARTERS, LIBRARY } from './designs.js';
 import * as E from './edit.js';
+import { art, adopt, MAX_PICTURES } from './pictures.js';
+import { geometry, readPicture, texture } from './look.js';
+import { viewCube } from './cube.js';
 import * as store from './store.js';
 import { EVENTS, ORDER, describe } from './contest.js';
 import { makeArena } from './arena.js';
@@ -18,7 +21,7 @@ let also = new Set(), several = false; // other selected parts, and whether plai
 let past = [], future = [], before = null;
 const sel = () => E.get(design, picked) || E.root(design), linked = () => $('linked').checked;
 const group = () => [sel(), ...design.parts.filter(p => also.has(p.id) && p.id !== picked)];
-const freeze = () => JSON.stringify(design);
+const freeze = () => JSON.stringify(design), packed = () => E.pack(design, art); // the design in hand holds only picture keys; packed adds the pictures
 
 // ---------- scene ----------
 const canvas = $('c'), scene = new THREE.Scene();
@@ -48,27 +51,17 @@ const PATTERNS = {
 };
 const mats = new Map(), glow = new THREE.Color('#ff5a36');
 function material(p, on) {
-  const key = [p.colour, p.pattern === 'plain' ? '' : p.colour2, p.pattern, on].join();
+  const src = art.get(p.image), pic = src && texture(src), key = pic ? pic.uuid + on : [p.colour, p.pattern === 'plain' ? '' : p.colour2, p.pattern, on].join();
   if (!mats.has(key)) {
     const m = new THREE.MeshStandardMaterial({ roughness: 0.38, side: THREE.DoubleSide });
-    if (p.pattern === 'plain') m.color.set(p.colour); else m.map = paint(256, g => { g.fillStyle = p.colour; g.fillRect(0, 0, 256, 256); g.fillStyle = p.colour2; PATTERNS[p.pattern](g); });
-    if (on) { m.emissive = glow; m.emissiveIntensity = 0.32; }
-    if (mats.size > 120) { for (const o of mats.values()) { o.map?.dispose(); o.dispose(); } mats.clear(); }
+    if (pic) m.map = pic; else if (p.pattern === 'plain') m.color.set(p.colour); else m.map = paint(256, g => { g.fillStyle = p.colour; g.fillRect(0, 0, 256, 256); g.fillStyle = p.colour2; PATTERNS[p.pattern](g); });
+    m.userData.pic = !!pic; if (on) { m.emissive = glow; m.emissiveIntensity = pic ? 0.1 : 0.32; }
+    if (mats.size > 120) { for (const o of mats.values()) { if (!o.userData.pic) o.map?.dispose(); o.dispose(); } mats.clear(); }
     mats.set(key, m);
   }
   return mats.get(key);
 }
-const N = 28, M = 18, faces = [];
-for (let j = 0; j < M; j++) for (let i = 0; i < N; i++) { const q = j * (N + 1) + i; faces.push(q, q + N + 1, q + 1, q + 1, q + N + 1, q + N + 2); }
-const shapeKey = p => [...sub(p.b, p.a), p.w, p.d, p.square, p.point, p.twist, p.kind].join();
-function geometry(p) { // drawn around the attach point, from the same skin() the physics uses
-  const pos = [], uv = [], ax = axes(p);
-  for (let j = 0; j <= M; j++) for (let i = 0; i <= N; i++) { pos.push(...sub(skin(p, i / N, j / M, ax), p.a)); uv.push(i / N, j / M); }
-  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); g.setIndex(faces); g.computeVertexNormals();
-  const n = g.attributes.normal; // join the seam
-  for (let j = 0; j <= M; j++) { const a = j * (N + 1), b = a + N, v = new THREE.Vector3(n.getX(a) + n.getX(b), n.getY(a) + n.getY(b), n.getZ(a) + n.getZ(b)).normalize(); n.setXYZ(a, v.x, v.y, v.z); n.setXYZ(b, v.x, v.y, v.z); }
-  return g;
-}
+const shapeKey = p => [...sub(p.b, p.a), p.w, p.d, p.square, p.point, p.twist, p.kind, p.frame, p.image && [p.fit, p.ratio]].join();
 const ballGeo = new THREE.SphereGeometry(1, 28, 20), black = new THREE.MeshStandardMaterial({ color: '#1a0b38', roughness: 0.1 });
 
 const model = new THREE.Group(); scene.add(model);
@@ -150,12 +143,13 @@ canvas.addEventListener('pointerup', e => {
 });
 function put(id, at, out) {
   begin(); const made = E.attach(design, E.get(design, id), at, out, LIBRARY[placing].make, linked());
-  also.clear(); if (made) picked = made.id; else tell(`A Zook can have up to ${E.MAX_PARTS} parts.`);
+  also.clear(); if (made) picked = made.id; else tell(E.FULL);
   placing = null; commit(); refresh();
 }
 
 // ---------- undo ----------
-const keepDraft = () => { if (!match?.inMatch()) store.draft.set(design); }; // a match never overwrites your own work
+function unpack(d) { if (d) { adopt(d); delete d.images; } return d; }
+const keepDraft = () => { if (!match?.inMatch()) store.draft.set(packed()); }; // a match never overwrites your own work
 const begin = () => { before ??= freeze(); };
 function commit() {
   const now = freeze(); if (before && before !== now) { past.push(before); if (past.length > 100) past.shift(); future = []; }
@@ -163,6 +157,22 @@ function commit() {
 }
 function travel(from, to) { if (!from.length || testing || showing) return; to.push(freeze()); design = JSON.parse(from.pop()); $('name').value = design.name; keepDraft(); refresh(); }
 const edit = fn => { begin(); fn(); commit(); refresh(); };
+
+// ---------- frame pictures ----------
+const framePics = {};
+function framePicture(k) { // a small shaded drawing of a frame, seen from the front and above
+  if (framePics[k]) return framePics[k]; const c = framePics[k] = document.createElement('canvas'); c.width = 144; c.height = 88; c.setAttribute('aria-hidden', 'true');
+  const f = FRAMES[k], geo = geometry({ ...STARTERS.blank().parts[0], frame: k, square: f.square, point: f.point }), P = geo.attributes.position, I = geo.index, g = c.getContext('2d'), eye = [0.72, 0.5, 0.48], tris = [];
+  const mid = [0, 0, 0.5], right = [0.555, 0, -0.832], up = [-0.416, 0.866, -0.277], dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  for (let i = 0; i < I.count; i += 3) {
+    const v = [0, 1, 2].map(j => { const n = I.getX(i + j); return sub([P.getX(n), P.getY(n), P.getZ(n)], mid); }), a = sub(v[1], v[0]), b = sub(v[2], v[0]);
+    let n = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]; const l = len(n); if (l < 1e-9) continue; if (dot(n, eye) < 0) n = n.map(q => -q);
+    tris.push([dot(add(add(v[0], v[1]), v[2]), eye), v.map(q => [72 + dot(q, right) * 88, 44 - dot(q, up) * 88]), 0.45 + 0.55 * Math.max(0, dot(n, [0.36, 0.86, 0.36]) / l)]);
+  }
+  tris.sort((a, b) => a[0] - b[0]); g.lineWidth = 1;
+  for (const [, q, s] of tris) { g.fillStyle = g.strokeStyle = `rgb(${255 * s},${190 * s | 0},${120 * s | 0})`; g.beginPath(); q.forEach(([x, y]) => g.lineTo(x, y)); g.closePath(); g.fill(); g.stroke(); }
+  geo.dispose(); return c;
+}
 
 // ---------- side panel ----------
 const press = (el, on) => el.setAttribute('aria-pressed', on);
@@ -191,6 +201,13 @@ function panel(quick = false) {
   $('edit').hidden = testing; $('testing').hidden = !testing;
 
   const S = $('shape'); S.replaceChildren();
+  if (isRoot) {
+    S.innerHTML = '<h2>Frame</h2>'; const g = document.createElement('div'); g.className = 'frames'; S.append(g);
+    for (const [k, f] of Object.entries(FRAMES)) {
+      const b = document.createElement('button'), pic = framePicture(k); b.id = 'frame-' + k; b.append(pic, f.name); press(b, (p.frame || 'bean') === k); g.append(b);
+      b.onclick = () => { if ((sel().frame || 'bean') !== k) edit(() => E.setFrame(design, k)); $('frame-' + k)?.focus(); };
+    }
+  }
   const long = () => len(sub(p.b, p.a)), stretch = v => ch(q => { const m = add(q.a, sub(q.b, q.a), 0.5), u = axes(q).along; if (isRoot) { q.a = add(m, u, -v / 2); q.b = add(m, u, v / 2); } else q.b = add(q.a, u, v); });
   slider(S, 'Width', 0.04, isRoot ? 1.6 : 1, 0.01, () => p.w * 2, v => ch(q => { q.w = v / 2; }), cm);
   slider(S, isRoot ? 'Height' : 'Thickness', 0.04, isRoot ? 1.6 : 1, 0.01, () => p.d * 2, v => ch(q => { q.d = v / 2; }), cm);
@@ -208,7 +225,7 @@ function panel(quick = false) {
     {
       const row = document.createElement('div'); row.className = 'g3'; L.append(row);
       for (const [k, t] of [['none', 'Stays still'], ['one', 'One part'], ['two', 'Two part']]) {
-        const b = document.createElement('button'); b.textContent = t; b.id = 'move-' + k; press(b, p.move === k); b.disabled = k === 'two' && E.get(design, p.parent).parent == null; b.onclick = () => edit(() => ch(q => { q.move = k; })); row.append(b);
+        const b = document.createElement('button'); b.textContent = t; b.id = 'move-' + k; press(b, p.move === k); b.disabled = k === 'two' && E.get(design, p.parent).parent == null; b.onclick = () => edit(() => { if (!E.setMove(design, p, k, linked())) tell(E.FULL); }); row.append(b);
       }
       L.insertAdjacentHTML('beforeend', `<p class="note">${p.move === 'two' ? 'This part and the one above it bend together, like a leg.' : p.move === 'one' ? 'This part pivots where it is attached, like a flipper.' : 'Two part needs a part between this one and the body.'}</p>`);
     }
@@ -226,12 +243,14 @@ function panel(quick = false) {
       }
     }
   }
-  for (const b of $('swatches').children) press(b, b.dataset.c === p.colour);
-  for (const b of $('patterns').children) press(b, b.dataset.p === p.pattern);
+  for (const b of $('swatches').children) press(b, !p.image && b.dataset.c === p.colour);
+  for (const b of $('patterns').children) press(b, !p.image && b.dataset.p === p.pattern);
+  $('fitted').hidden = !p.image; $('upload').textContent = p.image ? 'Change picture' : 'Upload a picture';
+  for (const b of $('fits').children) press(b, b.dataset.f === p.fit);
   $('c1').value = p.colour; $('c2').value = p.colour2;
   const many = also.size; $('copy').disabled = $('del').disabled = !E.tops(design, group()).length; $('mirror').disabled = !lone().length;
   $('chosen').textContent = many ? `${many + 1} parts selected` : 'Selected part'; press($('several'), several);
-  $('groupnote').hidden = !many; $('groupnote').textContent = tab === 'colour' ? 'Colours change every selected part.' : `Copy, Mirror, Delete, colours and the white dot work on all of them. The sliders below change only ${partName(p)}.`;
+  $('groupnote').hidden = !many; $('groupnote').textContent = tab === 'colour' ? 'Colours and pictures change every selected part.' : `Copy, Mirror, Delete, colours and the white dot work on all of them. The sliders below change only ${partName(p)}.`;
   for (const b of $('library').children) press(b, b.dataset.k === placing);
   buttons();
 }
@@ -242,18 +261,31 @@ $('library').innerHTML = Object.entries(LIBRARY).map(([k, v]) => `<button data-k
 for (const b of $('library').children) b.onclick = () => { placing = placing === b.dataset.k ? null : b.dataset.k; refresh(); };
 $('swatches').innerHTML = ['#9be015', '#5a2bb8', '#ff5a36', '#ff8a1f', '#ffd21f', '#ff6fb1', '#ffffff', '#19a7a0', '#2467e8', '#7ad3ff', '#8a5a34', '#3b2417', '#8d8a99', '#1a1a22'].map(c => `<button data-c="${c}" style="background:${c}" aria-label="Colour ${c}"></button>`).join('');
 $('patterns').innerHTML = Object.keys(PATTERNS).map(k => `<button data-p="${k}">${k[0].toUpperCase() + k.slice(1)}</button>`).join('');
-const dyeAll = o => { for (const p of group()) E.change(design, p, q => Object.assign(q, o), linked()); }, dye = o => edit(() => dyeAll(o));
+const bare = { image: undefined, fit: undefined, ratio: undefined }; // choosing a colour or pattern takes a picture off
+const dyeAll = o => { for (const p of group()) E.change(design, p, q => Object.assign(q, o), linked()); }, dye = o => edit(() => dyeAll({ ...o, ...bare }));
 for (const b of $('swatches').children) b.onclick = () => dye({ colour: b.dataset.c });
 for (const b of $('patterns').children) b.onclick = () => dye({ pattern: b.dataset.p });
-for (const [id, k] of [['c1', 'colour'], ['c2', 'colour2']]) { $(id).oninput = e => { begin(); dyeAll({ [k]: e.target.value }); draw(); }; $(id).onchange = () => { commit(); panel(); }; }
-$('all').onclick = () => edit(() => { const { colour, colour2, pattern } = sel(); for (const q of design.parts) if (q.kind !== 'eye') Object.assign(q, { colour, colour2, pattern }); });
+for (const [id, k] of [['c1', 'colour'], ['c2', 'colour2']]) { $(id).oninput = e => { begin(); dyeAll({ [k]: e.target.value, ...bare }); draw(); }; $(id).onchange = () => { commit(); panel(); }; }
+$('all').onclick = () => edit(() => { const { colour, colour2, pattern, image, fit, ratio } = sel(); for (const q of design.parts) if (q.kind !== 'eye') Object.assign(q, { colour, colour2, pattern, image, fit, ratio }); });
+$('upload').onclick = () => $('file').click();
+$('file').onchange = async () => {
+  const file = $('file').files[0], ids = group().map(p => p.id), at = design; $('file').value = ''; if (!file) return;
+  const pic = await readPicture(file, sel().colour); if (!pic) return tell('That file could not be read as a picture. Try a JPG or PNG.', true);
+  if (design !== at || testing || showing) return; // a different Zook was opened while the picture loaded
+  art.set(pic.key, pic.data);
+  edit(() => { const was = freeze(); for (const id of ids) { const p = E.get(design, id); if (p) E.change(design, p, q => Object.assign(q, { image: pic.key, ratio: pic.ratio, fit: q.fit || 'sides' }), linked()); }
+    if (E.pictureKeys(design).length > MAX_PICTURES) { design = JSON.parse(was); tell(`A Zook can have up to ${MAX_PICTURES} different pictures.`, true); } });
+};
+$('fits').innerHTML = Object.entries({ sides: 'Both sides', front: 'Front', top: 'Top', wrap: 'Wrap round' }).map(([k, t]) => `<button data-f="${k}">${t}</button>`).join('');
+for (const b of $('fits').children) b.onclick = () => edit(() => { for (const p of group()) if (p.image) E.change(design, p, q => { q.fit = b.dataset.f; }, linked()); });
+$('unpicture').onclick = () => dye({});
 for (const b of $('tabs').children) b.onclick = () => { tab = b.dataset.t; refresh(); };
 $('which').onchange = e => pick(+e.target.value, several);
 $('several').onclick = () => { several = !several; refresh(); };
-const choose = made => { if (!made || made.includes(null)) return tell(`A Zook can have up to ${E.MAX_PARTS} parts.`); if (made.length) { picked = made[0].id; also = new Set(made.slice(1).map(p => p.id)); } };
+const choose = made => { if (!made || made.includes(null)) return tell(E.FULL); if (made.length) { picked = made[0].id; also = new Set(made.slice(1).map(p => p.id)); } };
 const lone = () => E.tops(design, group()).filter(p => !p.twin);
 const doCopy = () => (news = null, E.tops(design, group()).length) && edit(() => choose(E.copyAll(design, group())));
-const doMirror = () => { const from = lone(); if (from.length) edit(() => choose(design.parts.length + from.reduce((n, p) => n + E.tree(design, p).length, 0) > E.MAX_PARTS ? null : from.map(p => E.mirror(design, p)))); };
+const doMirror = () => { const from = lone(); if (from.length) edit(() => choose(!E.canMirror(design, from) ? null : from.map(p => E.mirror(design, p)))); };
 const doDelete = () => { const from = E.tops(design, group(), false); if (from.length) edit(() => { const up = from[0].parent; for (const p of from) if (E.get(design, p.id)) E.remove(design, p, linked()); picked = up; also.clear(); }); };
 $('copy').onclick = doCopy; $('mirror').onclick = doMirror; $('del').onclick = doDelete;
 $('undo').onclick = () => travel(past, future); $('redo').onclick = () => travel(future, past);
@@ -276,15 +308,29 @@ addEventListener('keydown', e => {
 });
 
 // ---------- cameras ----------
-const VIEWS = { Free: [2.2, 1.1, 2.4], Side: [3.6, 0.02, 0], Front: [0, 0.02, 3.6], Top: [0, 3.6, 0.01] };
-$('cams').innerHTML = Object.keys(VIEWS).map(v => `<button data-v="${v}">${v}</button>`).join('');
-const look = new THREE.Vector3();
-function view(v) { look.set(0, (floor.position.y + 0.2) / 2, 0); orbit.target.copy(look); camera.position.set(...VIEWS[v]).multiplyScalar(camera.aspect < 0.9 ? 1.25 : 1).add(look); orbit.update(); }
-for (const b of $('cams').children) b.onclick = () => view(b.dataset.v);
+const look = new THREE.Vector3(), START = [2.2, 1.1, 2.4]; let swing = null; // swing: the camera on its way to a view
+function middle() { look.set(0, (floor.position.y + 0.2) / 2, 0); orbit.target.copy(look); }
+function view() { swing = null; middle(); camera.position.set(...START).multiplyScalar(camera.aspect < 0.9 ? 1.25 : 1).add(look); orbit.update(); }
+// Swings the camera round to look from exactly one direction, near enough to fill the view with the Zook.
+function snap(dir) {
+  const pts = design.parts.flatMap(p => hull(p, 8, 5)), lo = [0, 1, 2].map(i => Math.min(...pts.map(q => q[i]))), hi = [0, 1, 2].map(i => Math.max(...pts.map(q => q[i])));
+  orbit.enableDamping = false; orbit.update(); orbit.enableDamping = true; // stops any spin left over from a drag
+  const to = new THREE.Vector3((lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2), size = Math.hypot(...sub(hi, lo)) / 2, d = new THREE.Vector3(...dir), half = Math.tan(camera.fov * Math.PI / 360) * Math.min(1, camera.aspect);
+  if (!d.x && !d.z) d.z = 1e-5; // from the top, with the front at the bottom of the screen
+  const a = new THREE.Spherical().setFromVector3(camera.position.clone().sub(orbit.target)), b = new THREE.Spherical().setFromVector3(d.normalize());
+  b.radius = Math.min(orbit.maxDistance, Math.max(1.6, size / Math.sin(Math.atan(half)) * 1.05)); if (a.phi < 0.01) a.theta = b.theta; b.theta = a.theta + Math.atan2(Math.sin(b.theta - a.theta), Math.cos(b.theta - a.theta));
+  swing = { a, b, from: orbit.target.clone(), to, start: performance.now(), time: matchMedia('(prefers-reduced-motion: reduce)').matches ? 1 : 320 };
+}
+function swingOn(now) {
+  const k = Math.min(1, Math.max(0, now - swing.start) / swing.time), e = k * k * (3 - 2 * k), m = (p, q) => p + (q - p) * e, { a, b } = swing;
+  orbit.target.lerpVectors(swing.from, swing.to, e); look.copy(orbit.target); camera.position.setFromSpherical(new THREE.Spherical(m(a.radius, b.radius), m(a.phi, b.phi), m(a.theta, b.theta))).add(look); if (k === 1) swing = null;
+}
+canvas.addEventListener('pointerdown', () => { swing = null; }, true); canvas.addEventListener('wheel', () => { swing = null; }, { passive: true });
+$('cams').innerHTML = '<button id="reset">Reset view</button>'; $('reset').onclick = view; const cube = viewCube($('cube'), snap);
 
 // ---------- practice runs ----------
 // Nobody steers. Each Zook faces its task and heads for it by itself; the design decides how well it goes.
-const arena = makeArena({ R: RAPIER, scene, camera, orbit, canvas, floor, shape, material });
+const arena = makeArena({ R: RAPIER, scene, camera, orbit, canvas, floor, shape, material, adopt });
 let contest = null, hovering = false, runs = [];
 const spar = () => ({ ...STARTERS.scuttler(), name: 'Scuttler' }); // someone to push against in sumo practice
 function spawn() { hovering = false; press($('hover'), false); contest = arena.stage(event, EVENTS[event].pairs ? [design, spar()] : [design], undefined, true); }
@@ -296,7 +342,7 @@ for (const b of $('events').children) b.onclick = () => chooseEvent(b.dataset.e)
 const followCam = () => { look.set(0, 0.4, 0); orbit.target.copy(look); camera.position.set(3.8, 2.3, -2.6); };
 function setTesting(on) {
   if (on === testing) return; placing = null; testing = on; $('go').textContent = on ? 'Back to building' : 'Test'; $('hud').hidden = !on; $('cams').hidden = $('hist').hidden = on;
-  if (on) { chooseEvent(event); showRuns(); followCam(); } else { arena.clear(); contest = null; draw(); view('Free'); }
+  if (on) { chooseEvent(event); showRuns(); followCam(); } else { arena.clear(); contest = null; draw(); view(); }
   refresh();
 }
 function hover(on) { if (on === hovering) return; if (!on) return spawn(); hovering = true; contest.players[0].zook.setHover(RAPIER, true); press($('hover'), true); }
@@ -310,12 +356,12 @@ function tick() {
 function show(m, me, clock) { if (testing) setTesting(false); showing = m; $('say').hidden = $('cams').hidden = $('hist').hidden = true; draw(); arena.show(m, me, clock); }
 function endShow() {
   arena.endShow(); if (!showing && !document.body.classList.contains('show')) return;
-  showing = null; $('stage').hidden = true; $('say').hidden = $('cams').hidden = $('hist').hidden = false; document.body.classList.remove('show'); refresh(); view('Free');
+  showing = null; $('stage').hidden = true; $('say').hidden = $('cams').hidden = $('hist').hidden = false; document.body.classList.remove('show'); refresh(); view();
 }
 
 // ---------- saving and opening ----------
-function use(d, id = null) { if (testing) setTesting(false); past.push(freeze()); future = []; design = d; saveId = id; picked = E.root(d).id; also.clear(); several = false; tab = 'shape'; $('name').value = d.name; keepDraft(); refresh(); view('Free'); if ($('box').open) $('box').close(); }
-$('save').onclick = () => { saveId ??= store.newId(); const ok = store.save(saveId, design); tell(ok ? `Saved ${design.name} in this browser.` : 'Could not save. Copy its code from My Zooks to keep it.', !ok); };
+function use(d, id = null) { unpack(d); if (testing) setTesting(false); past.push(freeze()); future = []; design = d; saveId = id; picked = E.root(d).id; also.clear(); several = false; tab = 'shape'; $('name').value = d.name; keepDraft(); refresh(); view(); if ($('box').open) $('box').close(); }
+$('save').onclick = () => { saveId ??= store.newId(); const ok = store.save(saveId, packed()); tell(ok ? `Saved ${design.name} in this browser.` : 'Could not save. Copy its code from My Zooks to keep it.', !ok); };
 function shelf() {
   const rows = store.list();
   $('list').replaceChildren(...rows.map(r => {
@@ -326,11 +372,11 @@ function shelf() {
   }));
   if (!rows.length) $('list').innerHTML = '<p class="note">Nothing saved yet. Press Save to keep the Zook you are building.</p>';
 }
-$('open').onclick = () => { $('code').value = JSON.stringify(design); $('box').showModal(); shelf(); };
+$('open').onclick = () => { $('code').value = JSON.stringify(packed()); $('box').showModal(); shelf(); };
 $('close').onclick = () => $('box').close(); $('new').onclick = () => use(STARTERS.blank());
 $('starters').innerHTML = Object.entries(STARTERS).filter(([k]) => k !== 'blank').map(([k, f]) => { const d = f(); return `<button data-s="${k}">${d.name}<small>${d.parts.filter(p => p.move === 'two').length} legs</small></button>`; }).join('');
 for (const b of $('starters').children) b.onclick = () => use(STARTERS[b.dataset.s]());
-$('copycode').onclick = async () => { $('code').value = JSON.stringify(design); try { await navigator.clipboard.writeText($('code').value); $('copycode').textContent = 'Copied'; } catch { $('code').select(); $('copycode').textContent = 'Press Ctrl+C'; } setTimeout(() => { $('copycode').textContent = 'Copy code'; }, 1600); };
+$('copycode').onclick = async () => { $('code').value = JSON.stringify(packed()); try { await navigator.clipboard.writeText($('code').value); $('copycode').textContent = 'Copied'; } catch { $('code').select(); $('copycode').textContent = 'Press Ctrl+C'; } setTimeout(() => { $('copycode').textContent = 'Copy code'; }, 1600); };
 $('loadcode').onclick = () => { let d = null; try { d = E.clean(JSON.parse($('code').value)); } catch {} if (d) use(d); else { $('loadcode').textContent = 'Not a Zook code'; setTimeout(() => { $('loadcode').textContent = 'Load code'; }, 1800); } };
 
 // ---------- messages and the loop ----------
@@ -368,28 +414,28 @@ function frame(now) {
       $('time').textContent = (p.time ?? contest.time).toFixed(1); $('dist').textContent = EVENTS[event].length ? `${Math.max(0, EVENTS[event].length - Math.max(p.best, -300)).toFixed(1)} m to go` : '';
     }
     if (at) { const to = at.sub(look).multiplyScalar(0.08); look.add(to); camera.position.add(to); orbit.target.copy(look); }
-  } else if (loop.visible) { // a dot that runs round the loop at walking pace
+  } else if (swing) swingOn(now);
+  if (!testing && !showing && loop.visible) { // a dot that runs round the loop at walking pace
     const p = sel(), n = p.path.length, k = ((now / 1000 * design.speed * 0.5 + p.phase) % 1) * n, i = Math.floor(k), a = pathPoint(p, i), b = pathPoint(p, (i + 1) % n);
     marker.position.fromArray(add(a, sub(b, a), k - i));
   }
-  orbit.update(); const px = 2 * Math.tan(camera.fov * Math.PI / 360) / canvas.clientHeight;
+  orbit.update(); if (!testing && !showing) cube(camera); const px = 2 * Math.tan(camera.fov * Math.PI / 360) / canvas.clientHeight;
   for (const g of grips.children) g.scale.setScalar(g.position.distanceTo(camera.position) * px * 8 * g.userData.size);
   marker.scale.setScalar(marker.position.distanceTo(camera.position) * px * 4);
-  
   const wide = Math.max(1, Math.ceil(arena.at.span / 1.5) / 4), mid = showing ? orbit.target : look; // the light spreads out to cover a whole match
   if (sun.userData.wide !== wide) { sun.userData.wide = wide; Object.assign(sun.shadow.camera, { left: -6 * wide, right: 6 * wide, top: 6 * wide, bottom: -6 * wide, far: 24 * wide }); sun.shadow.camera.updateProjectionMatrix(); }
   sun.position.set(mid.x + 4 * wide, floor.position.y + 9 * wide, mid.z + 3 * wide); sun.target.position.copy(mid); if (!showing) hint(now); renderer.render(scene, camera);
 }
 
 // ---------- start ----------
-design = store.draft.get() || STARTERS.scuttler(); $('name').value = design.name; refresh(); view('Free'); window.ready = true; requestAnimationFrame(frame);
+design = unpack(store.draft.get()) || STARTERS.scuttler(); $('name').value = design.name; refresh(); view(); window.ready = true; requestAnimationFrame(frame);
 const matchControls = on => { $('inmatch').hidden = $('clock').hidden = !on; $('files').hidden = $('save').hidden = on; $('shelfnote').hidden = !on; };
-const fresh = d => { if (testing) setTesting(false); design = d; past = []; future = []; before = null; saveId = null; runs = []; picked = E.root(d).id; also.clear(); several = false; tab = 'shape'; $('name').value = d.name; refresh(); view('Free'); };
+const fresh = d => { unpack(d); if (testing) setTesting(false); design = d; past = []; future = []; before = null; saveId = null; runs = []; picked = E.root(d).id; also.clear(); several = false; tab = 'shape'; $('name').value = d.name; refresh(); view(); };
 let entry = null; // the Zook built in the last match
 match = matches({
   startBuild(d) { endShow(); if ($('box').open) $('box').close(); matchControls(true); fresh(E.clean(d) || STARTERS.blank()); },
-  stopBuild() { if (testing) setTesting(false); entry = JSON.parse(freeze()); placing = null; matchControls(false); $('stage').hidden = false; $('say').hidden = $('cams').hidden = $('hist').hidden = true; document.body.classList.add('show'); refresh(); },
-  show, endShow, design: () => design, keep: () => !!entry && store.save(store.newId(), entry),
+  stopBuild() { if (testing) setTesting(false); entry = packed(); placing = null; matchControls(false); $('stage').hidden = false; $('say').hidden = $('cams').hidden = $('hist').hidden = true; document.body.classList.add('show'); refresh(); },
+  show, endShow, design: packed, keep: () => !!entry && store.save(store.newId(), entry),
   idle(quiet) { endShow(); if (!$('clock').hidden || entry) { matchControls(false); if (!quiet || entry) fresh(store.draft.get() || STARTERS.scuttler()); entry = null; } },
 });
 window.lab = { get contest() { return contest; }, get showing() { return arena.showing; }, arena, get design() { return design; }, camera, use, STARTERS };

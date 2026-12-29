@@ -16,13 +16,13 @@ for(const [kind,zs] of [['spider',[.35,.1,-.15,-.35]],['flipper',[.3,0,-.3]],['l
 assert.equal(E.tops(m,[E.root(m),...upper,...lower]).length,3);assert.equal(E.tops(m,[upper[0],E.get(m,upper[0].twin)]).length,1);
 const two=[upper[0],upper[1]],gap=two[0].a[2]-two[1].a[2],made=E.copyAll(m,two);assert.equal(made.length,2);assert.equal(m.parts.length,n+8);assert(sym(m));
 assert(Math.abs(made[0].a[2]-made[1].a[2]-gap)<.12);assert(E.clean(m));
-assert.equal(E.copyAll(m,m.parts),null);assert.equal(m.parts.length,n+8);}
+while(E.copyAll(m,m.parts));const full=m.parts.length;assert(E.moving(m.parts)<=E.MAX_MOVING);assert.equal(E.copyAll(m,m.parts),null);assert.equal(m.parts.length,full);}
 // fuzz: random edits keep a valid, finite design
 let s=5;const r=()=>(s=s*16807%2147483647)/2147483647;let runs=0;
 for(let n=0;n<60;n++){const e=STARTERS[['strider','scuttler','spindle','blank'][n%4]]();
  for(let i=0;i<25;i++){const p=e.parts[Math.floor(r()*e.parts.length)],link=r()<.7;const o=Math.floor(r()*8);
   if(o==0)E.copy(e,p);else if(o==1)E.mirror(e,p);else if(o==2)E.remove(e,p,link);else if(o==3)E.attach(e,p,p.b,[r()-.5,r()-.5,r()-.5],Object.values(LIBRARY)[Math.floor(r()*6)].make,link);
-  else if(o==4&&p.parent!=null)E.change(e,p,q=>{const b=add(q.a,[r()-.5,r()-.5,r()-.5]);if(len(sub(b,q.a))>.08)q.b=b},link);else if(o==5)E.change(e,p,q=>{q.w=.02+r()*.4;q.square=r();q.point=r()},link);else if(o==6)E.change(e,p,q=>{q.move=['none','one','two'][Math.floor(r()*3)]},link);else if(p.parent!=null)E.moveBase(e,p,[r()*.6-.3,r()*.4-.2,r()*.6-.3],link)}
- assert(E.clean(e),'fuzz '+n);assert(e.parts.length<=40);const w=makeWorld(R),q=new Zook(R,w,e);for(let i=0;i<360;i++){q.drive({x:3,z:3});w.step()}const p=q.position();assert(Number.isFinite(p.x+p.y+p.z),'nan '+n);if(Math.hypot(p.x,p.z)>12||p.y>6)console.log('launched',n);runs++;w.free()}
+  else if(o==4&&p.parent!=null)E.change(e,p,q=>{const b=add(q.a,[r()-.5,r()-.5,r()-.5]);if(len(sub(b,q.a))>.08)q.b=b},link);else if(o==5)E.change(e,p,q=>{q.w=.02+r()*.4;q.square=r();q.point=r()},link);else if(o==6)E.setMove(e,p,['none','one','two'][Math.floor(r()*3)],link);else if(p.parent!=null)E.moveBase(e,p,[r()*.6-.3,r()*.4-.2,r()*.6-.3],link)}
+ assert(E.clean(e),'fuzz '+n);assert(e.parts.length<=E.MAX_PARTS&&E.moving(e.parts)<=E.MAX_MOVING);const w=makeWorld(R),q=new Zook(R,w,e);for(let i=0;i<360;i++){q.drive({x:3,z:3});w.step()}const p=q.position();assert(Number.isFinite(p.x+p.y+p.z),'nan '+n);if(Math.hypot(p.x,p.z)>12||p.y>6)console.log('launched',n);runs++;w.free()}
 assert.equal(E.clean({parts:[]}),null);assert.equal(E.clean({parts:[{id:1,parent:2,a:[0,0,0],b:[1,0,0]}]}),null);
 console.log('ok',runs)

@@ -1,8 +1,13 @@
 // Changes to a design, with no page code. Every function edits the design it is given.
-import { add, sub, dot, len, unit, axes } from './zook.js';
+import { add, sub, dot, len, unit, axes, FRAMES, locate, place } from './zook.js';
 import { newPart } from './designs.js';
+import { FITS, MAX_PICTURES, isKey, jpegSize, keyFor } from './pictures.js';
 
-export const MAX_PARTS = 40;
+// Still parts cost next to nothing. Moving ones each need joints that the server has to work out, so they have their own limit.
+export const MAX_PARTS = 100, MAX_MOVING = 24, OLD_MAX = 40; // Zooks up to the old size could have any number moving, and still can
+export const FULL = `A Zook can have up to ${MAX_PARTS} parts, and ${MAX_MOVING} of them can move.`;
+export const moving = parts => parts.filter(p => p.move !== 'none').length;
+const fits = (d, extra) => d.parts.length + extra.length <= MAX_PARTS && (!moving(extra) || moving(d.parts) + moving(extra) <= MAX_MOVING);
 export const get = (d, id) => d.parts.find(p => p.id === id);
 export const root = d => d.parts.find(p => p.parent == null);
 export const kids = (d, p) => d.parts.filter(c => c.parent === p.id);
@@ -19,7 +24,7 @@ function carry(d, p, change) {
   const [m2, ...ax2] = place();
   for (const [c, k] of held) shift(d, c, sub(ax2.reduce((q, [v, s], i) => add(q, v, k[i] * s), m2), c.a));
 }
-const SAME = ['w', 'd', 'square', 'point', 'colour', 'colour2', 'pattern', 'move', 'kind'];
+const SAME = ['w', 'd', 'square', 'point', 'colour', 'colour2', 'pattern', 'move', 'kind', 'image', 'fit', 'ratio'];
 const mirrored = p => ({ ...Object.fromEntries(SAME.map(k => [k, p[k]])), a: flip(p.a), b: flip(p.b), twist: -p.twist, path: p.path.map(q => [...q]) });
 function match(d, p) {
   for (const q of tree(d, p)) { const t = q.twin && get(d, q.twin); if (t) carry(d, t, x => Object.assign(x, mirrored(q))); }
@@ -36,15 +41,15 @@ const pair = (xs, ys) => xs.forEach((x, i) => { x.twin = ys[i].id; ys[i].twin = 
 const half = p => ({ phase: (p.phase + 0.5) % 1 });
 
 export function mirror(d, p) {
-  if (p.parent == null || p.twin || d.parts.length + tree(d, p).length > MAX_PARTS) return null;
+  if (p.parent == null || p.twin || !fits(d, tree(d, p))) return null;
   const from = tree(d, p); from.forEach(q => { const t = q.twin && get(d, q.twin); if (t) delete t.twin; delete q.twin; });
   const made = duplicate(d, p, q => ({ ...mirrored(q), ...half(q) }));
   const up = get(d, p.parent); if (up.twin) made[0].parent = up.twin;
   d.parts.push(...made); pair(from, made); return made[0];
 }
 export function copy(d, p, shiftBy = null) {
-  const twin = p.twin && get(d, p.twin), size = tree(d, p).length * (twin ? 2 : 1);
-  if (p.parent == null || d.parts.length + size > MAX_PARTS) return null;
+  const twin = p.twin && get(d, p.twin), all = tree(d, p);
+  if (p.parent == null || !fits(d, twin ? [...all, ...all] : all)) return null;
   const up = get(d, p.parent), h = up.parent == null ? len(sub(up.b, up.a)) / 2 : 0.3;
   // A leg near one end is copied to the other end if that spot is free; otherwise the copy goes next to it.
   const free = z => !kids(d, up).some(q => q.kind === p.kind && q.a[0] * p.a[0] >= 0 && Math.abs(q.a[2] - z) < 0.12);
@@ -69,7 +74,7 @@ export function tops(d, list, pairs = true) {
 // Copies several parts together and keeps their arrangement. Returns the copies, or null if there is no room for all of them.
 export function copyAll(d, list) {
   const from = tops(d, list); if (!from.length) return [];
-  if (d.parts.length + from.reduce((n, p) => n + tree(d, p).length * (p.twin ? 2 : 1), 0) > MAX_PARTS) return null;
+  if (!fits(d, from.flatMap(p => p.twin ? [...tree(d, p), ...tree(d, p)] : tree(d, p)))) return null;
   if (from.length === 1) return [copy(d, from[0])];
   const zs = from.map(p => p.a[2]), lo = Math.min(...zs), hi = Math.max(...zs), r = root(d), end = len(sub(r.b, r.a)) / 2 * 0.95;
   const clear = hi - lo + 0.25, by = [-clear, clear, -0.15, 0.15].find(b => lo + b > -end && hi + b < end) ?? -0.15;
@@ -77,10 +82,39 @@ export function copyAll(d, list) {
 }
 // Pulls a point back inside the body if it is floating off it.
 function onSkin(p, q) {
+  if (p.frame) { const at = locate(p, q); return place(p, at, Math.min(at.k, 0.85)); }
   const x = axes(p), m = add(p.a, sub(p.b, p.a), 0.5), h = len(sub(p.b, p.a)) / 2, d = sub(q, m);
   const k = Math.hypot(dot(d, x.side) / p.w, dot(d, x.along) / h, dot(d, x.front) / p.d);
   return k > 0.85 ? add(m, d, 0.85 / k) : q;
 }
+// Lets a part move, or keeps it as it was if too many already do.
+export function setMove(d, p, move, linked = true) {
+  const more = p.move === 'none' && move !== 'none' ? linked && p.twin && get(d, p.twin)?.move === 'none' ? 2 : 1 : 0;
+  if (more && moving(d.parts) + more > MAX_MOVING) return false;
+  change(d, p, q => { q.move = move; }, linked); return true;
+}
+// Whether several parts can all be mirrored.
+export const canMirror = (d, list) => fits(d, list.flatMap(p => tree(d, p)));
+// Swaps the body's frame. Legs keep their feet where they were and only their roots move; anything still is carried along.
+export function setFrame(d, name) {
+  const r = root(d), f = FRAMES[name], held = kids(d, r).map(c => [c, locate(r, c.a)]); if (!f) return;
+  if (f.at) r.frame = name; else delete r.frame; r.square = f.square; r.point = f.point;
+  for (const [c, at] of held) {
+    const to = place(r, at, Math.min(at.k, 1)), still = c.move === 'none' && !kids(d, c).length;
+    if (still || len(sub(c.b, to)) < 0.08) shift(d, c, sub(to, c.a)); else c.a = to;
+  }
+}
+
+// ---------- pictures ----------
+export const pictureKeys = d => [...new Set(d.parts.map(p => p.image).filter(Boolean))];
+// A design with the pictures it uses packed in, ready to save or share. `art` maps keys to pictures.
+export function pack(d, art) {
+  const images = Object.fromEntries(pictureKeys(d).filter(k => art.has(k)).map(k => [k, art.get(k)])), { images: _, ...rest } = d;
+  return Object.keys(images).length ? { ...rest, images } : rest;
+}
+// Shorter numbers, for sending: a big Zook dragged about by hand is mostly digits nobody can see.
+export const trim = d => JSON.parse(JSON.stringify(d, (k, v) => typeof v === 'number' ? Math.round(v * 1e5) / 1e5 : v));
+
 export function remove(d, p, linked = true) {
   if (p.parent == null) return;
   const gone = new Set([p, linked && p.twin && get(d, p.twin)].filter(Boolean).flatMap(q => tree(d, q)).map(q => q.id));
@@ -90,7 +124,7 @@ export function remove(d, p, linked = true) {
 // Adds a ready-made part to `on` at a point on its skin; `out` points away from the skin.
 export function attach(d, on, at, out, make, inPairs = true) {
   const made = make(add(at, unit(out), -0.03), unit(out)); let id = nextId(d);
-  if (d.parts.length + made.length > MAX_PARTS) return null;
+  if (!fits(d, made)) return null;
   made.forEach((p, i) => { p.id = id++; p.parent = i ? made[i - 1].id : on.id; });
   d.parts.push(...made);
   if (inPairs && Math.abs(at[0]) > 0.04) mirror(d, made[0]);
@@ -109,6 +143,8 @@ export function clean(raw) {
       Object.assign(o, { kind: one(p.kind, ['blob', 'eye']), move: one(p.move, ['none', 'one', 'two']), pattern: one(p.pattern, ['plain', 'stripes', 'spots', 'checks']), colour: hex(p.colour, o.colour), colour2: hex(p.colour2, o.colour2),
         w: num(p.w, 0.02, 1, 0.08), d: num(p.d, 0.02, 1, 0.08), square: num(p.square, 0, 1, 0), point: num(p.point, 0, 1, 0), twist: num(p.twist, -1.6, 1.6, 0), phase: num(p.phase, 0, 1, 0) });
       if (Array.isArray(p.path) && p.path.length >= 3 && p.path.length <= 24) o.path = p.path.map(q => [num(q[0], -1, 1, 0), num(q[1], -1, 1, 0)]);
+      if (isKey(p.image)) Object.assign(o, { image: p.image, fit: one(p.fit, FITS), ratio: num(p.ratio, 0.1, 10, 1) });
+      if (o.parent == null && Object.hasOwn(FRAMES, p.frame) && FRAMES[p.frame].at) o.frame = p.frame;
       if (p.twin) o.twin = +p.twin; return o;
     });
     const by = new Map(parts.map(p => [p.id, p]));
@@ -117,6 +153,10 @@ export function clean(raw) {
       let q = p, n = 0; while (q.parent != null) { q = by.get(q.parent); if (!q || ++n > MAX_PARTS) return null; }
       if (p.twin && by.get(p.twin)?.twin !== p.id) delete p.twin;
     }
-    return { name: String(raw.name || 'My Zook').slice(0, 30), speed: num(raw.speed, 0.3, 4, 2), sharp: num(raw.sharp, 0, 2, 1.4), parts };
+    if (parts.length > OLD_MAX) { let n = 0; for (const p of parts) if (p.move !== 'none' && ++n > MAX_MOVING) p.move = 'none'; }
+    const images = {}, keys = pictureKeys({ parts });
+    for (const p of parts) if (keys.indexOf(p.image) >= MAX_PICTURES) { delete p.image; delete p.fit; delete p.ratio; }
+    for (const k of keys.slice(0, MAX_PICTURES)) if (raw.images && Object.hasOwn(raw.images, k) && jpegSize(raw.images[k]) && keyFor(raw.images[k]) === k) images[k] = raw.images[k];
+    return { name: String(raw.name || 'My Zook').slice(0, 30), speed: num(raw.speed, 0.3, 4, 2), sharp: num(raw.sharp, 0, 2, 1.4), parts, ...(Object.keys(images).length && { images }) };
   } catch { return null; }
 }
