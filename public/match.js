@@ -1,13 +1,14 @@
 // Online matches: the connection to the server and the screens around it.
 // `game` is the builder: { startBuild(design), stopBuild(), show(show, names, startsAt), endShow(), design(), keep(), idle() }.
 import { EVENTS, describe } from './contest.js';
+import { trim } from './edit.js';
 import * as store from './store.js';
 const $ = id => document.getElementById(id);
 const seats = { get: c => { try { return sessionStorage.getItem('seat-' + c); } catch { return null; } }, set: (c, t) => { try { sessionStorage.setItem('seat-' + c, t); } catch {} }, drop: c => { try { sessionStorage.removeItem('seat-' + c); } catch {} } };
 const el = (tag, text, cls) => { const e = document.createElement(tag); e.textContent = text; if (cls) e.className = cls; return e; };
 
 export function matches(game) {
-  let ws = null, room = null, code = null, skew = -Infinity, phase = null, results = [], left = false, tries = 0, sent = '', mine = null, dirty = null;
+  let ws = null, room = null, code = null, skew = -Infinity, phase = null, results = [], left = false, tries = 0, sent = '', mine = null, dirty = null, pics = new Set(); // pics: pictures the server already has
   const now = () => Date.now() + (Number.isFinite(skew) ? skew : 0); // the server's clock, so both players see the same countdown
   const send = m => { if (ws?.readyState === 1) ws.send(JSON.stringify(m)); };
   const open = d => { if (!d.open) d.showModal(); }, shut = (...ds) => ds.forEach(d => d.open && d.close());
@@ -26,7 +27,7 @@ export function matches(game) {
     };
   }
   const on = {
-    seat(m) { code = m.code; mine = m.design; seats.set(code, m.token); history.replaceState(null, '', '#' + code); $('link').hidden = true; $('make').disabled = $('join').disabled = false; },
+    seat(m) { sent = ''; pics = new Set(); code = m.code; mine = m.design; seats.set(code, m.token); history.replaceState(null, '', '#' + code); $('link').hidden = true; $('make').disabled = $('join').disabled = false; },
     refused(m) { if (code) seats.drop(code); home(m.text); },
     error(m) { $('banner').textContent = m.text; },
     room(m) {
@@ -34,7 +35,7 @@ export function matches(game) {
       shut($('home')); if (phase !== 'lobby') shut($('lobby')); if (phase !== 'over') shut($('over'));
       if (phase === 'lobby') lobby();
       if (phase === 'build') {
-        if (was !== 'build') { results = []; sent = ''; game.startBuild(was === null && mine); mine = null; }
+        if (was !== 'build') { results = []; sent = ''; pics = new Set(); game.startBuild(was === null && mine); mine = null; }
         $('versus').textContent = `against ${rival.name}${!rival.here ? ' (offline)' : rival.ready ? ' (finished)' : ''}`;
         $('ready').textContent = m.players[m.you].ready ? 'Keep building' : 'I’m finished'; $('ready').setAttribute('aria-pressed', m.players[m.you].ready);
       }
@@ -79,7 +80,11 @@ export function matches(game) {
   $('quit').onclick = () => { if ($('quit').dataset.sure) { delete $('quit').dataset.sure; $('quit').textContent = 'Leave match'; leave(); } else { $('quit').dataset.sure = 1; $('quit').textContent = 'Leave? Press again'; setTimeout(() => { delete $('quit').dataset.sure; $('quit').textContent = 'Leave match'; }, 2500); } };
   for (const d of [$('lobby'), $('over')]) d.addEventListener('cancel', e => e.preventDefault());
 
-  function push() { const d = JSON.stringify(game.design()); if (d !== sent) { sent = d; send({ type: 'design', design: JSON.parse(d) }); } }
+  function push() { // pictures go first, once each, so the design itself stays small
+    if (ws?.readyState !== 1) return; const { images = {}, ...design } = game.design(), d = JSON.stringify(trim(design)); if (d === sent) return;
+    for (const [key, data] of Object.entries(images)) if (!pics.has(key)) send({ type: 'picture', key, data });
+    pics = new Set(Object.keys(images)); sent = d; send({ type: 'design', design: JSON.parse(d) });
+  }
   setInterval(() => {
     if (phase !== 'build' || !room) return; const s = Math.max(0, Math.ceil((room.endsAt - now()) / 1000));
     $('left').textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; $('clock').classList.toggle('late', s <= 30); dirty = (dirty || 0) + 1; if (dirty % 4 === 0) push(); // sends changes once a second, so a dropped connection loses nothing

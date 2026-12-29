@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';import WebSocket from 'ws';import http from 'node:http';
-import { start } from '../server.js';import { STARTERS } from '../public/designs.js';import { winner } from '../public/contest.js';
+import { start } from '../server.js';import { STARTERS } from '../public/designs.js';import { jpeg } from './jpeg.js';import { keyFor } from '../public/pictures.js';import { winner } from '../public/contest.js';
 const player = port => { const ws = new WebSocket(`ws://localhost:${port}/play`), got = [], waits = [];
   ws.on('message', d => { const m = JSON.parse(d); got.push(m); for (const w of [...waits]) if (w.f(m)) { waits.splice(waits.indexOf(w), 1); w.ok(m); } });
   return { ws, got, open: new Promise(r => ws.on('open', r)), send: m => ws.send(JSON.stringify(m)), next: (f, from = 0) => { const h = got.slice(from).find(f); return h ? Promise.resolve(h) : new Promise((ok, no) => { waits.push({ f, ok }); setTimeout(() => no(new Error('waited too long for ' + f)), 25e3); }); } }; };
@@ -31,6 +31,21 @@ test('time runs out for a player who sends nothing', async () => {
     a.send({ type: 'create', minutes: 3 }); const { code } = await a.next(m => m.type === 'seat'); b.send({ type: 'join', code }); await a.next(phase('lobby')); a.send({ type: 'start' }); await a.next(phase('build'));
     a.send({ type: 'design', design: STARTERS.strider() }); const over = await b.next(phase('over')); assert.deepEqual(over.points, [3, 0]);
     b.send({ type: 'leave' }); await a.next(phase('lobby', 1), a.got.length - 1); } finally { await s.stop(); } });
+
+test('pictures reach everyone in the match, and go when it ends', async () => {
+  const s = await start({ speed: 25 }); const get = p => new Promise(r => http.get({ port: s.port, path: p }, x => { const b = []; x.on('data', d => b.push(d)); x.on('end', () => r([x.statusCode, x.headers['content-type'], Buffer.concat(b)])); }));
+  try {
+    const a = player(s.port), b = player(s.port); await Promise.all([a.open, b.open]);
+    a.send({ type: 'create', minutes: 3 }); const seat = await a.next(m => m.type === 'seat'); b.send({ type: 'join', code: seat.code }); await a.next(phase('lobby')); a.send({ type: 'start' }); await a.next(phase('build'));
+    const data = jpeg(300, 200), key = keyFor(data), huge = jpeg(9000, 9000), d = STARTERS.scuttler(); Object.assign(d.parts[0], { image: key, fit: 'top', ratio: 1.5, frame: 'wedge' });
+    a.send({ type: 'picture', key: 'wrongkey', data }); a.send({ type: 'picture', key: keyFor(huge), data: huge }); a.send({ type: 'picture', key, data }); a.send({ type: 'design', design: d });
+    await new Promise(r => setTimeout(r, 100)); a.ws.close(); const a2 = player(s.port); await a2.open; a2.send({ type: 'join', code: seat.code, token: seat.token });
+    assert.deepEqual((await a2.next(m => m.type === 'seat')).design.images, { [key]: data });
+    assert.deepEqual(await get(`/picture/${key}.jpg`), [200, 'image/jpeg', Buffer.from(data.split(',')[1], 'base64')]); assert.equal((await get('/picture/wrongkey.jpg'))[0], 404); assert.equal((await get(`/picture/${keyFor(huge)}.jpg`))[0], 404);
+    a2.send({ type: 'ready', ready: true }); b.send({ type: 'ready', ready: true }); const show = await b.next(m => m.type === 'show'), seen = show.designs[0];
+    assert.deepEqual(seen.images, { [key]: `/picture/${key}.jpg` }); assert.equal(seen.parts[0].frame, 'wedge'); assert.equal(seen.parts[0].fit, 'top');
+    a2.send({ type: 'leave' }); b.send({ type: 'leave' }); await new Promise(r => setTimeout(r, 100)); assert.equal((await get(`/picture/${key}.jpg`))[0], 404);
+  } finally { await s.stop(); } });
 
 test('files, and nothing outside the public folder', async () => {
   const s = await start(); const get = p => new Promise(r => http.get({ port: s.port, path: p }, x => { x.resume(); r(x.statusCode); }));

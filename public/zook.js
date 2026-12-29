@@ -2,6 +2,7 @@
 // A design is a tree of parts in one shared space: +z forward, +y up, +x left, metres.
 //   part = { id, parent, kind: 'blob' | 'eye', a: [x,y,z] attach point, b: [x,y,z] tip,
 //            w, d: half width and half depth, square 0-1, point 0-1, twist (radians), colour, pattern,
+//            image, fit, ratio (a picture on the part, see pictures.js), frame (the body only, see FRAMES),
 //            move: 'none' | 'one' | 'two', phase 0-1, path: [[forward, up], ...] relative to the tip }
 // The body is the part with no parent; its a and b are the ends of its long axis.
 // 'one' pivots the part where it is attached. 'two' also bends the part it hangs from, like hip and knee.
@@ -42,10 +43,63 @@ export function skin(p, u, v, ax = axes(p)) {
   const mid = add(p.a, sub(p.b, p.a), 0.5 + y / 2);
   return add(add(mid, ax.side, x), ax.front, z);
 }
-export function hull(p, around = 12, up = 7) {
-  const out = [], ax = axes(p);
-  for (let j = 0; j <= up; j++) for (let i = 0; i < (j % up ? around : 1); i++) out.push(skin(p, i / around, j / up, ax));
-  return out;
+
+// ---------- body frames ----------
+// The bean is the plain rounded shape above. Every other frame is a row of cross-sections from tail (y = -1) to nose (y = 1).
+// at(y) gives [half width, middle height, reach up, reach down], as shares of the part's w and d.
+// ys are the sections to draw. crisp frames have hard edges there. pieces are the runs of ys that are each solid with no hollows,
+// because physics shapes can't have dents. square and point are where those sliders start.
+const range = (a, b, n) => Array.from({ length: n + 1 }, (_, i) => a + (b - a) * i / n);
+const mix = (a, b, t) => a + (b - a) * clamp(t, 0, 1), even = v => [v, 0, v, v];
+const arc = (y, mid, r) => Math.sqrt(Math.max(0, 1 - ((y - mid) / r) ** 2));
+const ANT = [[-0.56, 0.44, 1], [0.12, 0.28, 0.62], [0.68, 0.32, 0.78]], WAISTS = [-0.13, 0.38];
+export const FRAMES = {
+  bean: { name: 'Bean', square: 0, point: 0 },
+  crate: { name: 'Crate', square: 0.9, point: 0, crisp: true, ys: [-1, 1], at: () => even(1) },
+  barrel: { name: 'Barrel', square: 0, point: 0, crisp: true, ys: [-1, 1], at: () => even(1) },
+  wedge: { name: 'Wedge', square: 0.9, point: 0, crisp: true, ys: [-1, -0.3, 1], at: y => { const top = mix(1, -0.75, (y + 0.3) / 1.3); return [1, (top - 1) / 2, (top + 1) / 2, (top + 1) / 2]; } },
+  beetle: { name: 'Beetle', square: 0, point: 0, ys: range(-Math.PI / 2, Math.PI / 2, 14).map(Math.sin), at: y => { const q = arc(y, 0, 1); return [q, -0.6, 1.6 * q, 0.4 * Math.sqrt(q)]; } },
+  dart: { name: 'Dart', square: 0.5, point: 0, crisp: true, ys: [-1, 1], at: y => { const t = (y + 1) / 2; return [mix(1, 0.06, t), 0, mix(1, 0.25, t), mix(1, 0.25, t)]; } },
+  ant: { name: 'Ant', square: 0, point: 0, ys: range(-1, 1, 32).concat(WAISTS).sort((a, b) => a - b), cuts: WAISTS, at: y => even(Math.max(Math.abs(y) < 0.7 ? 0.24 : 0, ...ANT.map(([m, r, s]) => s * arc(y, m, r)))) },
+  bone: { name: 'Bone', square: 0.6, point: 0, crisp: true, ys: [-1, -0.6, -0.4, 0.4, 0.6, 1], cuts: [-0.4, 0.4], at: y => { const t = (Math.abs(y) - 0.4) / 0.2; return [mix(0.36, 1, t), 0, mix(0.6, 1, t), mix(0.6, 1, t)]; } },
+};
+const frameOf = p => FRAMES[p.frame]?.at ? FRAMES[p.frame] : null;
+// The cross-section at y in metres: half width, middle height, reach up, reach down.
+export function section(p, y) {
+  const f = frameOf(p), e = 1 - 0.8 * (p.square || 0), taper = 1 - (p.point || 0) * 0.85 * (y + 1) / 2;
+  const [w, c, up, down] = f ? f.at(y) : even(Math.max(0, 1 - Math.abs(y) ** (2 / e)) ** (e / 2));
+  return [w * p.w * taper, c * p.d * taper, up * p.d * taper, down * p.d * taper];
+}
+export function ring(p, y, around, ax = axes(p)) {
+  const e = 1 - 0.8 * (p.square || 0), [w, c, up, down] = section(p, y), mid = add(p.a, sub(p.b, p.a), 0.5 + y / 2);
+  return range(0, 1, around).map(u => { const h = -pow(Math.sin(u * 2 * Math.PI), e); return add(add(mid, ax.side, pow(Math.cos(u * 2 * Math.PI), e) * w), ax.front, -(c + h * (h > 0 ? up : down))); });
+}
+// Rows of points to draw a framed body with, as { v, points }. Hard edges get their row twice so the shading doesn't smear.
+export function rows(p, around) {
+  const f = frameOf(p), ax = axes(p); if (!f) return null;
+  const cap = y => { const [, c] = section(p, y), at = add(add(p.a, sub(p.b, p.a), 0.5 + y / 2), ax.front, -c); return { v: (y + 1) / 2, points: Array(around + 1).fill(at) }; };
+  const all = f.ys.flatMap(y => { const r = { v: (y + 1) / 2, points: ring(p, y, around, ax) }; return f.crisp ? [r, r] : [r]; });
+  return [cap(f.ys[0]), ...all, cap(f.ys.at(-1))];
+}
+// Points on the skin, in groups that are each solid with no hollows.
+export function hulls(p, around = 12, up = 7) {
+  const f = frameOf(p), ax = axes(p);
+  if (!f) { const out = []; for (let j = 0; j <= up; j++) for (let i = 0; i < (j % up ? around : 1); i++) out.push(skin(p, i / around, j / up, ax)); return [out]; }
+  const ends = [-1, ...(f.cuts || []), 1], few = f.ys.length > 20 ? f.ys.filter((y, i) => i % 2 === 0 || f.cuts.includes(y)) : f.ys;
+  return ends.slice(1).map((hi, i) => few.filter(y => y >= ends[i] && y <= hi).flatMap(y => ring(p, y, around, ax).slice(1)));
+}
+export const hull = (p, around, up) => hulls(p, around, up).flat();
+// Where a point sits in a body, whatever its frame: y along it, and nx, nh as shares of the way out to the skin.
+export function locate(p, q) {
+  const ax = axes(p), d = sub(q, add(p.a, sub(p.b, p.a), 0.5)), y = clamp(dot(d, ax.along) / (len(sub(p.b, p.a)) / 2), -0.95, 0.95);
+  const [w, c, up, down] = section(p, y), h = -dot(d, ax.front) - c, e = 1 - 0.8 * (p.square || 0);
+  const nx = dot(d, ax.side) / Math.max(w, 1e-3), nh = h / Math.max(h > 0 ? up : down, 1e-3);
+  return { y, nx, nh, k: (Math.abs(nx) ** (2 / e) + Math.abs(nh) ** (2 / e)) ** (e / 2) };
+}
+// The point at the same place in p, k of the way out to its skin.
+export function place(p, { y, nx, nh }, k) {
+  const ax = axes(p), [w, c, up, down] = section(p, y), e = 1 - 0.8 * (p.square || 0), was = (Math.abs(nx) ** (2 / e) + Math.abs(nh) ** (2 / e)) ** (e / 2), s = was > 1e-6 ? k / was : 0;
+  return add(add(add(p.a, sub(p.b, p.a), 0.5 + y / 2), ax.side, nx * s * w), ax.front, -(c + nh * s * (nh > 0 ? up : down)));
 }
 export const lowest = parts => Math.min(...parts.flatMap(p => hull(p).map(q => q[1])));
 
@@ -143,10 +197,12 @@ export class Zook {
         j.r.swivel = connect(on, socket, p.a, [0, 1, 0]); j.r.hip = connect(socket, b, p.a, j.r.n);
       }
       this.partBody[p.id] = b;
-      const pts = hull(p).flatMap(q => sub(q, b.origin)), size = len(sub(p.b, p.a)) / 2;
-      const shape = R.ColliderDesc.convexHull(new Float32Array(pts));
+      const solids = hulls(p), size = len(sub(p.b, p.a)) / 2;
       const foot = j && (j.role === 'knee' || !j.r.two), mass = clamp(4.19 * size * p.w * p.d * T.density, p === root ? 4 : j ? 0.6 : 0.05, 30);
-      if (shape) world.createCollider(shape.setMass(mass).setFriction(foot || this.sticky?.has(p.parent) ? T.grip : 0.5).setCollisionGroups(ZOOK_GROUPS), b.rb);
+      for (const pts of solids) {
+        const shape = R.ColliderDesc.convexHull(new Float32Array(pts.flatMap(q => sub(q, b.origin))));
+        if (shape) world.createCollider(shape.setMass(mass / solids.length).setFriction(foot || this.sticky?.has(p.parent) ? T.grip : 0.5).setCollisionGroups(ZOOK_GROUPS), b.rb);
+      }
       if (foot || this.sticky?.has(p.parent)) (this.sticky ??= new Set()).add(p.id);
       for (const c of parts) if (c.parent === p.id) visit(c);
     };
