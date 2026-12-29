@@ -494,4 +494,4 @@ match = matches({
   fight: { ...ring, open(m, me, source) { if (testing) setTesting(false); arena.endShow(); ring.halt(); showing = m; document.body.classList.add('show'); $('say').hidden = $('cams').hidden = $('hist').hidden = true; draw(); ring.open(m, me, source); } }, keep: () => !!entry && store.save(store.newId(), entry),
   idle(quiet) { endShow(); if (!$('clock').hidden || entry) { matchControls(false); if (!quiet || entry) fresh(store.draft.get() || STARTERS.scuttler()); entry = null; } },
 });
-window.lab = { ring, get contest() { return contest; }, get showing() { return arena.showing; }, arena, get design() { return design; }, camera, use, STARTERS };
+window.lab = { ring, get contest() { return contest; }, get showing() { return arena.showing; }, arena, orbit, get design() { return design; }, camera, use, STARTERS };

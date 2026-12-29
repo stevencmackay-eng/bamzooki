@@ -82,7 +82,7 @@ export function matches(game) {
     const mine = room.you === room.host, n = nearby(); if (!plan || !mine || !owner) plan = cleanPlan(room.plan); owner = mine;
     if ($('setup').parentNode !== place) place.append($('setup')); $('setup').classList.toggle('guest', !mine);
     for (const e of LEVELS) {
-      const { row, box, slide, out } = rows[e], k = plan[e], odd = !!k && EVENTS[e].pairs && n > 1 && n % 2 === 1; if (k) kept[e] = k; row.classList.toggle('off', !k); box.checked = !!k; box.disabled = !mine; slide.disabled = !mine || !k; slide.value = k || kept[e] || 1;
+      const { row, box, slide, out } = rows[e], k = plan[e], odd = !!k && !!EVENTS[e].pairs && n > 1 && n % 2 === 1; if (k) kept[e] = k; row.classList.toggle('off', !k); box.checked = !!k; box.disabled = !mine; slide.disabled = !mine || !k; slide.value = k || kept[e] || 1;
       out.textContent = !k ? 'Off' : odd && !mine ? `${rounds(k)}, skipped` : rounds(k); out.classList.toggle('why', odd);
     }
     const total = roundsFor(plan, n > 1 ? n : 2).length, skip = n > 1 && n % 2 === 1 && LEVELS.some(e => EVENTS[e].pairs && plan[e]); $('setuptotal').textContent = `${rounds(total)} in all`; $('setup-over').firstElementChild.textContent = `Contests in the next match (${rounds(total)})`;
@@ -96,7 +96,7 @@ export function matches(game) {
     for (const i of order) {
       const row = el('tr', '', i === me ? 'me' : ''); row.append(el('th', E[i].name), el('td', E[i].points, 'total'));
       for (const l of kinds) { // one column for each contest, with its rounds under each other
-        const c = el('td', ''); for (const r of l) { const most = Math.max(...r.points), d = el('div', describe(r.event, r.results[i]), r.points[i] && r.points[i] === most ? 'won' : ''); d.append(el('small', `+${r.points[i]}`)); c.append(d); } row.append(c);
+        const c = el('td', '', EVENTS[l[0].event].live ? 'long' : ''); for (const r of l) { const most = Math.max(...r.points), d = el('div', describe(r.event, r.results[i]), r.points[i] && r.points[i] === most ? 'won' : ''); d.append(el('small', `+${r.points[i]}`)); c.append(d); } row.append(c);
       }
       body.append(row);
     }

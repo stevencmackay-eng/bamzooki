@@ -6,7 +6,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;800&display=swap">
 <style>
-#lobby{width:min(680px,calc(100% - 28px))}#setup h3 span{font-weight:400;font-size:15px;color:var(--soft);margin-left:6px}#levels{display:grid;gap:8px;grid-template-columns:1fr 1fr;margin-bottom:12px}
+#lobby{width:min(720px,calc(100% - 28px))}#people{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:6px}#people p{margin:0;padding:8px 12px}#people .note{grid-column:1/-1}#lobby #begin{position:sticky;bottom:0;box-shadow:0 0 0 8px var(--violet)}#table td.long div{white-space:normal;min-width:110px}#setup h3 span{font-weight:400;font-size:15px;color:var(--soft);margin-left:6px}#levels{display:grid;gap:8px;grid-template-columns:1fr 1fr;margin-bottom:12px}
 .level{display:grid;grid-template-columns:104px 1fr;gap:0 12px;padding:8px;border-radius:14px;background:var(--deep)}.level img{width:104px;height:78px;border-radius:9px;object-fit:cover;grid-row:1/3;align-self:center}
 .level .tick{min-height:36px;font-weight:500;cursor:pointer}.guest .level .tick{cursor:default}.level .many{display:grid;grid-template-columns:1fr auto;gap:8px;align-items:center;font-size:14px;color:var(--lime);min-height:34px;font-variant-numeric:tabular-nums}.level .many input{grid-column:auto}.level .many output{min-width:64px;text-align:right}
 .level.off img{filter:grayscale(1);opacity:.4}.level.off .many{color:var(--soft)}.guest .level .many{grid-template-columns:1fr}.guest .level .many output{text-align:left}.guest .level .many input,.guest .level .tick input{display:none}.guest .level.off .tick{color:var(--soft)}.level .why{color:#ffc27a}
