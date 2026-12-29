@@ -1,0 +1,20 @@
+{
+  "name": "zook-arena",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Build a Zook against the clock, then watch it compete online. A personal fan project.",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@dimforge/rapier3d-compat": "0.14.0",
+    "three": "0.170.0",
+    "ws": "8.23.4"
+  }
+}

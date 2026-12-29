@@ -1,0 +1,93 @@
+// Online matches: the connection to the server and the screens around it.
+// `game` is the builder: { startBuild(design), stopBuild(), show(show, names, startsAt), endShow(), design(), keep(), idle() }.
+import { EVENTS, describe } from './contest.js';
+import * as store from './store.js';
+const $ = id => document.getElementById(id);
+const seats = { get: c => { try { return sessionStorage.getItem('seat-' + c); } catch { return null; } }, set: (c, t) => { try { sessionStorage.setItem('seat-' + c, t); } catch {} }, drop: c => { try { sessionStorage.removeItem('seat-' + c); } catch {} } };
+const el = (tag, text, cls) => { const e = document.createElement(tag); e.textContent = text; if (cls) e.className = cls; return e; };
+
+export function matches(game) {
+  let ws = null, room = null, code = null, skew = -Infinity, phase = null, results = [], left = false, tries = 0, sent = '', mine = null, dirty = null;
+  const now = () => Date.now() + (Number.isFinite(skew) ? skew : 0); // the server's clock, so both players see the same countdown
+  const send = m => { if (ws?.readyState === 1) ws.send(JSON.stringify(m)); };
+  const open = d => { if (!d.open) d.showModal(); }, shut = (...ds) => ds.forEach(d => d.open && d.close());
+  const problem = t => { $('oops').textContent = t; $('oops').hidden = !t; };
+
+  function connect(first) {
+    left = false; $('make').disabled = $('join').disabled = true; problem('');
+    ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/play`);
+    const me = ws, slow = setTimeout(() => problem('Waking the server up. This can take a minute.'), 3000);
+    ws.onopen = () => { clearTimeout(slow); problem(''); tries = 0; send(first); };
+    ws.onmessage = e => { const m = JSON.parse(e.data); if (m.now) skew = Math.max(skew, m.now - Date.now()); on[m.type]?.(m); };
+    ws.onclose = e => {
+      clearTimeout(slow); if (ws !== me) return; ws = null; $('make').disabled = $('join').disabled = false; if (left) return;
+      if (e.code === 4000 || e.code === 4001 || !code || tries >= 20) { const lost = !!code; home(e.code === 4000 ? 'You opened this match in another tab.' : lost ? 'The match has ended.' : 'Could not reach the server. Try again in a minute.'); return; }
+      tries++; $('link').hidden = false; setTimeout(() => { if (!ws && !left && code) connect({ type: 'join', code, token: seats.get(code), name: store.name.get() }); }, Math.min(1000 * tries, 5000));
+    };
+  }
+  const on = {
+    seat(m) { code = m.code; mine = m.design; seats.set(code, m.token); history.replaceState(null, '', '#' + code); $('link').hidden = true; $('make').disabled = $('join').disabled = false; },
+    refused(m) { if (code) seats.drop(code); home(m.text); },
+    error(m) { $('banner').textContent = m.text; },
+    room(m) {
+      const was = phase; room = m; phase = m.phase; const rival = m.players[1 - m.you];
+      shut($('home')); if (phase !== 'lobby') shut($('lobby')); if (phase !== 'over') shut($('over'));
+      if (phase === 'lobby') lobby();
+      if (phase === 'build') {
+        if (was !== 'build') { results = []; sent = ''; game.startBuild(was === null && mine); mine = null; }
+        $('versus').textContent = `against ${rival.name}${!rival.here ? ' (offline)' : rival.ready ? ' (finished)' : ''}`;
+        $('ready').textContent = m.players[m.you].ready ? 'Keep building' : 'I’m finished'; $('ready').setAttribute('aria-pressed', m.players[m.you].ready);
+      }
+      if (phase === 'contest' && was !== 'contest') { game.stopBuild(); $('event').textContent = 'Time’s up!'; $('banner').textContent = 'The Zooks are walking to the start line.'; }
+      if (phase === 'over') over();
+    },
+    show(m) { results[m.round - 1] = m; game.show(m, room.players.map(p => p.name), () => (now() - m.startsAt) / 1000); },
+  };
+
+  function home(text = '') {
+    left = true; if (ws) { const w = ws; ws = null; w.close(); } if (phase && phase !== 'lobby') game.idle(); phase = room = code = null; $('link').hidden = true;
+    history.replaceState(null, '', location.pathname); shut($('lobby'), $('over')); invited(''); open($('home')); problem(text); $('make').disabled = $('join').disabled = false;
+  }
+  function invited(c) { $('code-in').value = c; $('home').classList.toggle('invited', !!c); $('intro').textContent = c ? 'You’ve been invited to a match. Say who you are, then join.' : 'Build a creature against the clock, then watch it compete. Once a contest starts, nobody can steer: how you built it is all that counts.'; }
+  function lobby() {
+    if (phase === 'lobby') game.idle(true); open($('lobby')); const link = `${location.origin}/#${room.code}`, host = room.you === 0, full = room.players.length === 2;
+    $('share').value = link; $('bigcode').textContent = room.code; $('rules').textContent = `${room.minutes} minutes to build, then ${Object.values(EVENTS).map(e => e.name.toLowerCase()).join(', ')}.`;
+    $('people').replaceChildren(...room.players.map((p, i) => el('p', p.name + (i === room.you ? ' (you)' : '') + (p.here ? '' : ', offline')))); if (!full) $('people').append(el('p', 'Waiting for someone to join…', 'note'));
+    $('begin').hidden = !host; $('begin').disabled = !full || !room.players.every(p => p.here); $('hold').hidden = host; $('sharing').hidden = full;
+  }
+  function over() {
+    const [a, b] = room.points, me = room.you, rival = room.players[1 - me]; game.endShow(); open($('over'));
+    $('verdict').textContent = a === b ? 'It’s a draw!' : (a > b ? 0 : 1) === me ? 'You win!' : `${rival?.name || 'The other player'} wins!`;
+    $('score').replaceChildren(...[0, 1].map(i => { const d = el('div', ''); d.append(el('b', room.points[i]), el('span', room.players[i]?.name || 'Left')); return d; }));
+    $('table').replaceChildren(...results.filter(Boolean).map(r => { const row = el('div', '', 'line'); row.append(el('span', describe(r.event, r.results[0]), r.winner === 0 ? 'won' : ''), el('strong', EVENTS[r.event].name), el('span', describe(r.event, r.results[1]), r.winner === 1 ? 'won' : '')); return row; }));
+    const p = room.players[me]; $('rematch').disabled = !rival; $('rematch').textContent = p.ready ? `Waiting for ${rival?.name || 'them'}…` : rival?.ready ? `${rival.name} wants a rematch. Play again` : 'Play again'; $('rematch').setAttribute('aria-pressed', p.ready);
+  }
+
+  $('player').value = store.name.get(); $('player').oninput = () => store.name.set($('player').value);
+  $('make').onclick = () => connect({ type: 'create', name: $('player').value, minutes: +$('minutes').value });
+  const join = () => { const c = $('code-in').value.toUpperCase().replace(/[^A-Z]/g, ''); if (c.length !== 5) return problem('A match code has five letters.'); code = null; connect({ type: 'join', code: c, name: $('player').value, token: seats.get(c) }); };
+  $('join').onclick = join; $('code-in').onkeydown = e => { if (e.key === 'Enter') join(); };
+  $('solo').onclick = () => { shut($('home')); history.replaceState(null, '', location.pathname); };
+  $('online').onclick = () => { invited(''); problem(''); open($('home')); };
+  $('copylink').onclick = async () => { try { await navigator.clipboard.writeText($('share').value); $('copylink').textContent = 'Copied'; } catch { $('share').select(); $('copylink').textContent = 'Press Ctrl+C'; } setTimeout(() => { $('copylink').textContent = 'Copy link'; }, 1800); };
+  $('begin').onclick = () => send({ type: 'start' });
+  $('ready').onclick = () => { push(); send({ type: 'ready', ready: !room.players[room.you].ready }); };
+  $('rematch').onclick = () => send({ type: 'ready', ready: !room.players[room.you].ready });
+  $('keep').onclick = () => { $('keep').textContent = game.keep() ? 'Saved in My Zooks' : 'Could not save'; setTimeout(() => { $('keep').textContent = 'Keep my Zook'; }, 1800); };
+  const leave = () => { send({ type: 'leave' }); if (code) seats.drop(code); home(); };
+  $('leave1').onclick = $('leave2').onclick = leave;
+  $('quit').onclick = () => { if ($('quit').dataset.sure) { delete $('quit').dataset.sure; $('quit').textContent = 'Leave match'; leave(); } else { $('quit').dataset.sure = 1; $('quit').textContent = 'Leave? Press again'; setTimeout(() => { delete $('quit').dataset.sure; $('quit').textContent = 'Leave match'; }, 2500); } };
+  for (const d of [$('lobby'), $('over')]) d.addEventListener('cancel', e => e.preventDefault());
+
+  function push() { const d = JSON.stringify(game.design()); if (d !== sent) { sent = d; send({ type: 'design', design: JSON.parse(d) }); } }
+  setInterval(() => {
+    if (phase !== 'build' || !room) return; const s = Math.max(0, Math.ceil((room.endsAt - now()) / 1000));
+    $('left').textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; $('clock').classList.toggle('late', s <= 30); dirty = (dirty || 0) + 1; if (dirty % 4 === 0) push(); // sends changes once a second, so a dropped connection loses nothing
+  }, 250);
+  setInterval(() => send({ type: 'ping' }), 60e3); // also stops a free host going to sleep mid-match
+
+  const from = () => location.hash.slice(1).toUpperCase().replace(/[^A-Z]/g, '').slice(0, 5);
+  const c = from(); if (c.length === 5 && seats.get(c)) { code = null; connect({ type: 'join', code: c, token: seats.get(c), name: store.name.get() }); } else { invited(c.length === 5 ? c : ''); open($('home')); }
+  addEventListener('hashchange', () => { const h = from(); if (h.length === 5 && !room) { invited(h); open($('home')); } });
+  return { inMatch: () => phase === 'build' || phase === 'contest', get phase() { return phase; } };
+}

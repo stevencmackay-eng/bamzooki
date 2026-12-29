@@ -1,0 +1,102 @@
+// Changes to a design, with no page code. Every function edits the design it is given.
+import { add, sub, dot, len, unit, axes } from './zook.js';
+import { newPart } from './designs.js';
+
+export const MAX_PARTS = 40;
+export const get = (d, id) => d.parts.find(p => p.id === id);
+export const root = d => d.parts.find(p => p.parent == null);
+export const kids = (d, p) => d.parts.filter(c => c.parent === p.id);
+export const tree = (d, p) => [p, ...kids(d, p).flatMap(c => tree(d, c))];
+const nextId = d => Math.max(...d.parts.map(p => p.id)) + 1;
+const shift = (d, p, by) => { for (const q of tree(d, p)) { q.a = add(q.a, by); q.b = add(q.b, by); } };
+const flip = p => [-p[0], p[1], p[2]];
+
+// Changes one part and carries whatever is attached to it along.
+function carry(d, p, change) {
+  const place = () => { const x = axes(p), m = add(p.a, sub(p.b, p.a), 0.5), h = Math.max(len(sub(p.b, p.a)) / 2, 0.01); return [m, [x.side, p.w], [x.along, h], [x.front, p.d]]; };
+  const [m, ...ax] = place(), held = kids(d, p).map(c => [c, ax.map(([v, s]) => dot(sub(c.a, m), v) / s)]);
+  change(p);
+  const [m2, ...ax2] = place();
+  for (const [c, k] of held) shift(d, c, sub(ax2.reduce((q, [v, s], i) => add(q, v, k[i] * s), m2), c.a));
+}
+const SAME = ['w', 'd', 'square', 'point', 'colour', 'colour2', 'pattern', 'move', 'kind'];
+const mirrored = p => ({ ...Object.fromEntries(SAME.map(k => [k, p[k]])), a: flip(p.a), b: flip(p.b), twist: -p.twist, path: p.path.map(q => [...q]) });
+function match(d, p) {
+  for (const q of tree(d, p)) { const t = q.twin && get(d, q.twin); if (t) carry(d, t, x => Object.assign(x, mirrored(q))); }
+}
+export function change(d, p, fn, linked = true) { carry(d, p, fn); if (linked) match(d, p); }
+export function moveBase(d, p, to, linked = true) { shift(d, p, sub(to, p.a)); if (linked) match(d, p); }
+
+function duplicate(d, p, make) {
+  const ids = new Map(); let id = nextId(d);
+  const all = tree(d, p); all.forEach(q => ids.set(q.id, id++));
+  return all.map(q => { const c = { ...q, ...make(q), id: ids.get(q.id), parent: ids.get(q.parent) ?? q.parent }; delete c.twin; c.path = c.path.map(x => [...x]); return c; });
+}
+const pair = (xs, ys) => xs.forEach((x, i) => { x.twin = ys[i].id; ys[i].twin = x.id; });
+const half = p => ({ phase: (p.phase + 0.5) % 1 });
+
+export function mirror(d, p) {
+  if (p.parent == null || p.twin || d.parts.length + tree(d, p).length > MAX_PARTS) return null;
+  const from = tree(d, p); from.forEach(q => { const t = q.twin && get(d, q.twin); if (t) delete t.twin; delete q.twin; });
+  const made = duplicate(d, p, q => ({ ...mirrored(q), ...half(q) }));
+  const up = get(d, p.parent); if (up.twin) made[0].parent = up.twin;
+  d.parts.push(...made); pair(from, made); return made[0];
+}
+export function copy(d, p) {
+  const twin = p.twin && get(d, p.twin), size = tree(d, p).length * (twin ? 2 : 1);
+  if (p.parent == null || d.parts.length + size > MAX_PARTS) return null;
+  const up = get(d, p.parent), h = up.parent == null ? len(sub(up.b, up.a)) / 2 : 0.3;
+  // A leg near one end is copied to the other end if that spot is free; otherwise the copy goes next to it.
+  const free = z => !kids(d, up).some(q => q.kind === p.kind && q.a[0] * p.a[0] >= 0 && Math.abs(q.a[2] - z) < 0.12);
+  const by = up.parent == null && Math.abs(p.a[2]) > 0.1 && free(-p.a[2]) ? -2 * p.a[2] : p.a[2] - 0.3 > -h * 0.95 ? -0.3 : 0.3;
+  const made = duplicate(d, p, half); d.parts.push(...made);
+  shift(d, made[0], [0, 0, by]);
+  if (up.parent == null) shift(d, made[0], sub(onSkin(up, made[0].a), made[0].a));
+  if (twin) mirror(d, made[0]);
+  return made[0];
+}
+// Pulls a point back inside the body if it is floating off it.
+function onSkin(p, q) {
+  const x = axes(p), m = add(p.a, sub(p.b, p.a), 0.5), h = len(sub(p.b, p.a)) / 2, d = sub(q, m);
+  const k = Math.hypot(dot(d, x.side) / p.w, dot(d, x.along) / h, dot(d, x.front) / p.d);
+  return k > 0.85 ? add(m, d, 0.85 / k) : q;
+}
+export function remove(d, p, linked = true) {
+  if (p.parent == null) return;
+  const gone = new Set([p, linked && p.twin && get(d, p.twin)].filter(Boolean).flatMap(q => tree(d, q)).map(q => q.id));
+  d.parts = d.parts.filter(q => !gone.has(q.id));
+  for (const q of d.parts) if (gone.has(q.twin)) delete q.twin;
+}
+// Adds a ready-made part to `on` at a point on its skin; `out` points away from the skin.
+export function attach(d, on, at, out, make, inPairs = true) {
+  const made = make(add(at, unit(out), -0.03), unit(out)); let id = nextId(d);
+  if (d.parts.length + made.length > MAX_PARTS) return null;
+  made.forEach((p, i) => { p.id = id++; p.parent = i ? made[i - 1].id : on.id; });
+  d.parts.push(...made);
+  if (inPairs && Math.abs(at[0]) > 0.04) mirror(d, made[0]);
+  return made[made.length > 1 ? 1 : 0];
+}
+
+// Rebuilds a design from saved or pasted data, keeping only what makes sense. Returns null if it can't.
+export function clean(raw) {
+  try {
+    const num = (v, lo, hi, or) => Number.isFinite(+v) && v !== null ? Math.min(Math.max(+v, lo), hi) : or;
+    const hex = (v, or) => /^#[0-9a-f]{6}$/i.test(v) ? v : or, one = (v, all) => all.includes(v) ? v : all[0];
+    const pt = v => { if (!Array.isArray(v) || v.length !== 3 || !v.every(Number.isFinite)) throw 0; return v.map(c => num(c, -4, 4, 0)); };
+    const parts = raw.parts.slice(0, MAX_PARTS).map(p => {
+      const o = newPart({ id: num(p.id, 1, 1e6, 0) | 0, parent: p.parent == null ? null : +p.parent, a: pt(p.a), b: pt(p.b) });
+      if (len(sub(o.b, o.a)) < 0.03) throw 0;
+      Object.assign(o, { kind: one(p.kind, ['blob', 'eye']), move: one(p.move, ['none', 'one', 'two']), pattern: one(p.pattern, ['plain', 'stripes', 'spots', 'checks']), colour: hex(p.colour, o.colour), colour2: hex(p.colour2, o.colour2),
+        w: num(p.w, 0.02, 1, 0.08), d: num(p.d, 0.02, 1, 0.08), square: num(p.square, 0, 1, 0), point: num(p.point, 0, 1, 0), twist: num(p.twist, -1.6, 1.6, 0), phase: num(p.phase, 0, 1, 0) });
+      if (Array.isArray(p.path) && p.path.length >= 3 && p.path.length <= 24) o.path = p.path.map(q => [num(q[0], -1, 1, 0), num(q[1], -1, 1, 0)]);
+      if (p.twin) o.twin = +p.twin; return o;
+    });
+    const by = new Map(parts.map(p => [p.id, p]));
+    if (by.size !== parts.length || parts.filter(p => p.parent == null).length !== 1) return null;
+    for (const p of parts) {
+      let q = p, n = 0; while (q.parent != null) { q = by.get(q.parent); if (!q || ++n > MAX_PARTS) return null; }
+      if (p.twin && by.get(p.twin)?.twin !== p.id) delete p.twin;
+    }
+    return { name: String(raw.name || 'My Zook').slice(0, 30), speed: num(raw.speed, 0.3, 4, 2), sharp: num(raw.sharp, 0, 2, 1.4), parts };
+  } catch { return null; }
+}
