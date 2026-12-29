@@ -21,6 +21,7 @@ export function start({ port = 0, speed = 1 } = {}) { // speed > 1 shortens the 
     if (req.method !== 'GET' && req.method !== 'HEAD') return send(405, 'Not allowed');
     let url; try { url = decodeURIComponent(new URL(req.url, 'http://x').pathname); } catch { return send(400, 'Bad address'); }
     if (url === '/health') return send(200, 'ok');
+    if (url === '/status') return send(200, JSON.stringify({ matches: [...rooms.values()].filter(r => r.phase === 'build' || r.phase === 'contest').length, waiting: rooms.size }), 'application/json'); // check this before an update, which ends any match
     if (url === '/robots.txt') return send(200, 'User-agent: *\nDisallow: /\n');
     const lib = Object.keys(LIBS).find(k => url.startsWith(k)), base = lib ? LIBS[lib] : PUBLIC;
     const file = path.resolve(base, '.' + path.sep + (lib ? url.slice(lib.length) : url === '/' ? 'index.html' : url.slice(1))), type = TYPES[path.extname(file)];

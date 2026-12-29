@@ -11,6 +11,12 @@ E.change(d,E.root(d),p=>{p.w=.5});assert(sym(d));
 const run=(d,s=8)=>{const w=makeWorld(R),q=new Zook(R,w,d);let up=1;for(let i=0;i<120*s;i++){q.drive({x:0,z:30});w.step();up=Math.min(up,q.upright())}const p=q.position();w.free();return[p.x.toFixed(1),p.y.toFixed(2),p.z.toFixed(1),up.toFixed(2)].join(' ')};
 console.log('built from library legs:',run(d));
 for(const [kind,zs] of [['spider',[.35,.1,-.15,-.35]],['flipper',[.3,0,-.3]],['leg',[.35,0,-.35]]]){const e=STARTERS.blank();zs.forEach((z,i)=>{const m=E.attach(e,E.root(e),[.28,0,z],[1,0,0],LIBRARY[kind].make);m.phase=i%2*.5;E.get(e,m.twin).phase=(m.phase+.5)%1});console.log(kind,run(e))}
+// several parts at once
+{const m=STARTERS.scuttler(),lower=m.parts.filter(p=>p.move==='two'&&p.b[0]>0),upper=lower.map(p=>E.get(m,p.parent)),n=m.parts.length;
+assert.equal(E.tops(m,[E.root(m),...upper,...lower]).length,3);assert.equal(E.tops(m,[upper[0],E.get(m,upper[0].twin)]).length,1);
+const two=[upper[0],upper[1]],gap=two[0].a[2]-two[1].a[2],made=E.copyAll(m,two);assert.equal(made.length,2);assert.equal(m.parts.length,n+8);assert(sym(m));
+assert(Math.abs(made[0].a[2]-made[1].a[2]-gap)<.12);assert(E.clean(m));
+assert.equal(E.copyAll(m,m.parts),null);assert.equal(m.parts.length,n+8);}
 // fuzz: random edits keep a valid, finite design
 let s=5;const r=()=>(s=s*16807%2147483647)/2147483647;let runs=0;
 for(let n=0;n<60;n++){const e=STARTERS[['strider','scuttler','spindle','blank'][n%4]]();

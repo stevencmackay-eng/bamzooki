@@ -13,8 +13,10 @@ await RAPIER.init();
 
 // ---------- state ----------
 let design, picked = 1, tab = 'shape', testing = false, showing = null, match = null, event = 'sprint', placing = null, point = 0, saveId = null;
+let also = new Set(), several = false; // other selected parts, and whether plain clicks add to them
 let past = [], future = [], before = null;
 const sel = () => E.get(design, picked) || E.root(design), linked = () => $('linked').checked;
+const group = () => [sel(), ...design.parts.filter(p => also.has(p.id) && p.id !== picked)];
 const freeze = () => JSON.stringify(design);
 
 // ---------- scene ----------
@@ -80,7 +82,7 @@ function draw() { // brings the 3D parts in line with the design
     seen.add(p.id); let m = meshes.get(p.id);
     if (!m) { m = new THREE.Mesh(); m.castShadow = true; m.userData.id = p.id; meshes.set(p.id, m); model.add(m); }
     const key = shapeKey(p); if (m.userData.key !== key) { shape(m, p); m.userData.key = key; }
-    m.material = material(p, p.id === picked); m.position.fromArray(p.a);
+    m.material = material(p, p.id === picked || also.has(p.id)); m.position.fromArray(p.a);
   }
   for (const [id, m] of meshes) if (!seen.has(id)) { m.removeFromParent(); m.geometry.dispose(); meshes.delete(id); }
   if (!busy) floor.position.y = lowest(design.parts);
@@ -117,7 +119,7 @@ function nearGrip(e) { // the closest handle within a finger's width on screen
 let drag = null, down = null;
 canvas.addEventListener('pointerdown', e => {
   down = [e.clientX, e.clientY]; if (testing || showing || placing || !e.isPrimary) return;
-  const g = nearGrip(e); if (!g) return;
+  if (e.ctrlKey || e.metaKey || e.shiftKey) return; const g = nearGrip(e); if (!g) return;
   const p = sel(), from = g.kind === 'path' ? pathPoint(p, g.i) : g.kind === 'tip' ? p.b : p.a;
   const n = camera.getWorldDirection(new THREE.Vector3()); if (g.kind === 'path' && Math.abs(n.x) > 0.25) n.set(1, 0, 0);
   drag = { ...g, plane: new THREE.Plane().setFromNormalAndCoplanarPoint(n, new THREE.Vector3(...from)) }; if (g.kind === 'path') point = g.i;
@@ -128,7 +130,11 @@ canvas.addEventListener('pointermove', e => {
   aim(e); const v = ray.ray.intersectPlane(drag.plane, new THREE.Vector3()), p = sel(); if (!v) return;
   const lim = c => Math.max(-3, Math.min(3, c)), to = [lim(v.x), lim(v.y), lim(v.z)];
   if (drag.kind === 'tip') { if (len(sub(to, p.a)) > 0.08) E.change(design, p, q => { q.b = to; }, linked()); }
-  else if (drag.kind === 'base') { const h = hitPart([p.parent]); if (h) E.moveBase(design, p, add(h.point.toArray(), ray.ray.direction.toArray(), 0.03), linked()); }
+  else if (drag.kind === 'base') { const h = hitPart([p.parent]); if (h) {
+      const was = [...p.a]; E.moveBase(design, p, add(h.point.toArray(), ray.ray.direction.toArray(), 0.03), linked());
+      const by = sub(p.a, was); for (const q of E.tops(design, group(), linked())) if (q !== p && !(linked() && q.twin === p.id)) E.moveBase(design, q, add(q.a, by), linked()); // the rest of the selection comes along
+    }
+  }
   else E.change(design, p, q => { q.path[drag.i] = [Math.max(-1, Math.min(1, to[2] - p.b[2])), Math.max(-1, Math.min(1, to[1] - p.b[1]))]; }, linked());
   draw(); panel(true);
 });
@@ -139,11 +145,11 @@ canvas.addEventListener('pointerup', e => {
   if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 6) return;
   if (testing || showing) return; aim(e); const h = hitPart();
   if (placing) { if (h) put(h.object.userData.id, h.point.toArray(), h.face.normal.clone().multiplyScalar(h.face.normal.dot(ray.ray.direction) > 0 ? -1 : 1).toArray()); return; }
-  if (h) pick(h.object.userData.id);
+  if (h) pick(h.object.userData.id, several || e.ctrlKey || e.metaKey || e.shiftKey);
 });
 function put(id, at, out) {
   begin(); const made = E.attach(design, E.get(design, id), at, out, LIBRARY[placing].make, linked());
-  if (made) picked = made.id; else tell(`A Zook can have up to ${E.MAX_PARTS} parts.`);
+  also.clear(); if (made) picked = made.id; else tell(`A Zook can have up to ${E.MAX_PARTS} parts.`);
   placing = null; commit(); refresh();
 }
 
@@ -160,7 +166,13 @@ const edit = fn => { begin(); fn(); commit(); refresh(); };
 // ---------- side panel ----------
 const press = (el, on) => el.setAttribute('aria-pressed', on);
 const partName = p => { if (p.parent == null) return 'Body'; const side = p.b[0] > 0.02 ? 'left' : p.b[0] < -0.02 ? 'right' : 'middle'; return `${p.kind === 'eye' ? 'Eye' : p.move === 'two' ? 'Lower leg' : p.move === 'one' ? 'Flipper' : E.kids(design, p).some(c => c.move === 'two') ? 'Upper leg' : 'Part'} ${p.id - 1}, ${side}`; };
-function pick(id) { picked = id; point = 0; refresh(); }
+function pick(id, more = false) { // with `more`, adds a part to the selection or takes it out
+  if (!more) { also.clear(); picked = id; }
+  else if (id === picked) { if (also.size) { picked = [...also].pop(); also.delete(picked); } }
+  else if (also.has(id)) also.delete(id);
+  else { if (sel().parent != null) also.add(picked); picked = id; }
+  point = 0; refresh();
+}
 const live = new Set(); // sliders on show, refreshed while something is dragged
 function slider(host, name, min, max, step, read, set, show = v => v.toFixed(2)) {
   const l = document.createElement('label'), id = host.id + '-' + name.replace(/\W+/g, '-').toLowerCase(); l.className = 's';
@@ -216,26 +228,32 @@ function panel(quick = false) {
   for (const b of $('swatches').children) press(b, b.dataset.c === p.colour);
   for (const b of $('patterns').children) press(b, b.dataset.p === p.pattern);
   $('c1').value = p.colour; $('c2').value = p.colour2;
-  $('copy').disabled = $('del').disabled = isRoot; $('mirror').disabled = isRoot || !!p.twin;
+  const many = also.size; $('copy').disabled = $('del').disabled = !E.tops(design, group()).length; $('mirror').disabled = !lone().length;
+  $('chosen').textContent = many ? `${many + 1} parts selected` : 'Selected part'; press($('several'), several);
+  $('groupnote').hidden = !many; $('groupnote').textContent = tab === 'colour' ? 'Colours change every selected part.' : `Copy, Mirror, Delete, colours and the white dot work on all of them. The sliders below change only ${partName(p)}.`;
   for (const b of $('library').children) press(b, b.dataset.k === placing);
   buttons();
 }
 function buttons() { $('undo').disabled = !past.length; $('redo').disabled = !future.length; }
-function refresh() { if (!E.get(design, picked)) picked = E.root(design).id; draw(); panel(); canvas.classList.toggle('placing', !!placing); }
+function refresh() { if (!E.get(design, picked)) picked = E.root(design).id; for (const id of also) if (!E.get(design, id) || id === picked) also.delete(id); draw(); panel(); canvas.classList.toggle('placing', !!placing); }
 
 $('library').innerHTML = Object.entries(LIBRARY).map(([k, v]) => `<button data-k="${k}">${v.name}</button>`).join('');
 for (const b of $('library').children) b.onclick = () => { placing = placing === b.dataset.k ? null : b.dataset.k; refresh(); };
 $('swatches').innerHTML = ['#9be015', '#5a2bb8', '#ff5a36', '#ff8a1f', '#ffd21f', '#ff6fb1', '#ffffff', '#19a7a0', '#2467e8', '#7ad3ff', '#8a5a34', '#3b2417', '#8d8a99', '#1a1a22'].map(c => `<button data-c="${c}" style="background:${c}" aria-label="Colour ${c}"></button>`).join('');
 $('patterns').innerHTML = Object.keys(PATTERNS).map(k => `<button data-p="${k}">${k[0].toUpperCase() + k.slice(1)}</button>`).join('');
-const dye = o => edit(() => E.change(design, sel(), q => Object.assign(q, o), linked()));
+const dyeAll = o => { for (const p of group()) E.change(design, p, q => Object.assign(q, o), linked()); }, dye = o => edit(() => dyeAll(o));
 for (const b of $('swatches').children) b.onclick = () => dye({ colour: b.dataset.c });
 for (const b of $('patterns').children) b.onclick = () => dye({ pattern: b.dataset.p });
-for (const [id, k] of [['c1', 'colour'], ['c2', 'colour2']]) { $(id).oninput = e => { begin(); E.change(design, sel(), q => { q[k] = e.target.value; }, linked()); draw(); }; $(id).onchange = () => { commit(); panel(); }; }
+for (const [id, k] of [['c1', 'colour'], ['c2', 'colour2']]) { $(id).oninput = e => { begin(); dyeAll({ [k]: e.target.value }); draw(); }; $(id).onchange = () => { commit(); panel(); }; }
 $('all').onclick = () => edit(() => { const { colour, colour2, pattern } = sel(); for (const q of design.parts) if (q.kind !== 'eye') Object.assign(q, { colour, colour2, pattern }); });
 for (const b of $('tabs').children) b.onclick = () => { tab = b.dataset.t; refresh(); };
-$('which').onchange = e => pick(+e.target.value);
-const full = made => { if (made) picked = made.id; else tell(`A Zook can have up to ${E.MAX_PARTS} parts.`); };
-const doCopy = () => sel().parent != null && edit(() => full(E.copy(design, sel()))), doMirror = () => sel().parent != null && !sel().twin && edit(() => full(E.mirror(design, sel()))), doDelete = () => sel().parent != null && edit(() => { const up = sel().parent; E.remove(design, sel(), linked()); picked = up; });
+$('which').onchange = e => pick(+e.target.value, several);
+$('several').onclick = () => { several = !several; refresh(); };
+const choose = made => { if (!made || made.includes(null)) return tell(`A Zook can have up to ${E.MAX_PARTS} parts.`); if (made.length) { picked = made[0].id; also = new Set(made.slice(1).map(p => p.id)); } };
+const lone = () => E.tops(design, group()).filter(p => !p.twin);
+const doCopy = () => (news = null, E.tops(design, group()).length) && edit(() => choose(E.copyAll(design, group())));
+const doMirror = () => { const from = lone(); if (from.length) edit(() => choose(design.parts.length + from.reduce((n, p) => n + E.tree(design, p).length, 0) > E.MAX_PARTS ? null : from.map(p => E.mirror(design, p)))); };
+const doDelete = () => { const from = E.tops(design, group(), false); if (from.length) edit(() => { const up = from[0].parent; for (const p of from) if (E.get(design, p.id)) E.remove(design, p, linked()); picked = up; also.clear(); }); };
 $('copy').onclick = doCopy; $('mirror').onclick = doMirror; $('del').onclick = doDelete;
 $('undo').onclick = () => travel(past, future); $('redo').onclick = () => travel(future, past);
 $('name').oninput = e => { begin(); design.name = e.target.value; }; $('name').onchange = () => { if (!design.name.trim()) design.name = $('name').value = 'My Zook'; commit(); };
@@ -244,11 +262,14 @@ addEventListener('keydown', e => {
   const k = e.key.toLowerCase(), cmd = e.ctrlKey || e.metaKey;
   if (cmd && k === 'z') { e.preventDefault(); e.shiftKey ? travel(future, past) : travel(past, future); }
   else if (cmd && k === 'y') { e.preventDefault(); travel(future, past); }
+  else if (cmd && k === 'c' && !testing && also.size + (sel().parent != null)) { e.preventDefault(); tell('Press Ctrl+V to add the copy.'); }
+  else if (cmd && k === 'v' && !testing) { e.preventDefault(); doCopy(); }
+  else if (cmd && k === 'a' && !testing) { e.preventDefault(); const all = design.parts.filter(p => p.parent != null); if (all.length) { picked = all[0].id; also = new Set(all.slice(1).map(p => p.id)); refresh(); } }
   else if (cmd || e.altKey) return;
   else if (k === 't') setTesting(!testing);
   else if (k === ' ' && testing && e.target.tagName !== 'BUTTON') { e.preventDefault(); hover(!hovering); }
   else if (testing) return;
-  else if (k === 'escape' && placing) { placing = null; refresh(); }
+  else if (k === 'escape') { placing = null; several = false; also.clear(); refresh(); }
   else if (k === 'enter' && placing && e.target.tagName !== 'BUTTON') { const p = sel(), m = add(p.a, sub(p.b, p.a), 0.5); put(p.id, add(m, [1, 0, 0], p.w), [1, 0, 0]); }
   else if (k === 'delete' || k === 'backspace') { e.preventDefault(); doDelete(); } else if (k === 'c') doCopy(); else if (k === 'm') doMirror();
 });
@@ -336,7 +357,7 @@ function endShow() {
 }
 
 // ---------- saving and opening ----------
-function use(d, id = null) { if (testing) setTesting(false); past.push(freeze()); future = []; design = d; saveId = id; picked = E.root(d).id; tab = 'shape'; $('name').value = d.name; keepDraft(); refresh(); view('Free'); if ($('box').open) $('box').close(); }
+function use(d, id = null) { if (testing) setTesting(false); past.push(freeze()); future = []; design = d; saveId = id; picked = E.root(d).id; also.clear(); several = false; tab = 'shape'; $('name').value = d.name; keepDraft(); refresh(); view('Free'); if ($('box').open) $('box').close(); }
 $('save').onclick = () => { saveId ??= store.newId(); const ok = store.save(saveId, design); tell(ok ? `Saved ${design.name} in this browser.` : 'Could not save. Copy its code from My Zooks to keep it.', !ok); };
 function shelf() {
   const rows = store.list();
@@ -371,7 +392,9 @@ function hint(now) {
   if (placing) return say(`Click your Zook where the ${LIBRARY[placing].name.toLowerCase()} should go.`);
   if (design.parts.length === 1) return say('This is the start of your Zook. Pick a part to add to it.');
   if (showPath()) return say('Drag the points to change the step. Side view is easiest.');
-  say(sel().parent == null ? 'Click a part to change it. Drag the background to look around.' : 'Drag the red dot to stretch it, or the white dot to move it.');
+  if (several) return say('Click parts to add them or take them out.');
+  if (also.size) return say(`${also.size + 1} parts selected. Copy adds them all at once.`);
+  say(sel().parent == null ? 'Click a part to change it. Ctrl-click to select several.' : 'Drag the red dot to stretch it, or the white dot to move it.');
 }
 new ResizeObserver(() => { const w = $('view').clientWidth, h = $('view').clientHeight; if (!w || !h) return; renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix(); }).observe($('view'));
 let then = performance.now(), owed = 0;
@@ -400,7 +423,7 @@ function frame(now) {
 // ---------- start ----------
 design = store.draft.get() || STARTERS.scuttler(); $('name').value = design.name; refresh(); view('Free'); window.ready = true; requestAnimationFrame(frame);
 const matchControls = on => { $('inmatch').hidden = $('clock').hidden = !on; $('files').hidden = $('shelfrow').hidden = $('save').hidden = on; };
-const fresh = d => { if (testing) setTesting(false); design = d; past = []; future = []; before = null; saveId = null; runs = []; picked = E.root(d).id; tab = 'shape'; $('name').value = d.name; refresh(); view('Free'); };
+const fresh = d => { if (testing) setTesting(false); design = d; past = []; future = []; before = null; saveId = null; runs = []; picked = E.root(d).id; also.clear(); several = false; tab = 'shape'; $('name').value = d.name; refresh(); view('Free'); };
 let entry = null; // the Zook built in the last match
 match = matches({
   startBuild(d) { endShow(); if ($('box').open) $('box').close(); matchControls(true); fresh(E.clean(d) || STARTERS.blank()); },

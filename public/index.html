@@ -88,9 +88,10 @@ body.show{grid-template-columns:1fr;grid-template-rows:1fr}body.show aside{displ
 <h2>Add a part</h2><div class="g3" id="library"></div>
 <label class="tick"><input type="checkbox" id="linked" checked>Keep left and right matching</label>
 </section>
-<h2>Selected part</h2>
+<div class="top" style="margin:18px 0 6px;align-items:center"><h2 id="chosen" style="margin:0">Selected part</h2><button id="several" aria-pressed="false">Select several</button></div>
 <select id="which" aria-label="Selected part"></select>
 <div class="g3" id="ops" style="margin-top:7px"><button id="copy">Copy</button><button id="mirror">Mirror</button><button id="del">Delete</button></div>
+<p class="note" id="groupnote" hidden></p>
 <div class="g3" id="tabs" style="margin-top:14px"><button data-t="shape">Shape</button><button data-t="motion">Motion</button><button data-t="colour">Colour</button></div>
 <div id="shape"></div>
 <div id="motion"><div id="whole"></div><div id="limb"></div></div>

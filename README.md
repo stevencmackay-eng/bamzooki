@@ -27,6 +27,6 @@ npm test
 | `server.js` | Serves the site and runs matches over WebSockets |
 | `sim-worker.js` | Works out each contest away from the main thread |
 
-The server runs each contest once and sends both players the same recording, so they always see the same result. Matches are kept in memory, so restarting the server ends them.
+The server runs each contest once and sends both players the same recording, so they always see the same result. Matches are kept in memory, so restarting the server ends them. That includes every push to `main`, which Render puts live by itself: check that `/status` shows no matches first.
 
 To add a contest, add it to `EVENTS` and `ORDER` in `public/contest.js`, and to `stageUp` in `public/main.js` if it needs scenery.

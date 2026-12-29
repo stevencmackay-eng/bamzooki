@@ -42,18 +42,38 @@ export function mirror(d, p) {
   const up = get(d, p.parent); if (up.twin) made[0].parent = up.twin;
   d.parts.push(...made); pair(from, made); return made[0];
 }
-export function copy(d, p) {
+export function copy(d, p, shiftBy = null) {
   const twin = p.twin && get(d, p.twin), size = tree(d, p).length * (twin ? 2 : 1);
   if (p.parent == null || d.parts.length + size > MAX_PARTS) return null;
   const up = get(d, p.parent), h = up.parent == null ? len(sub(up.b, up.a)) / 2 : 0.3;
   // A leg near one end is copied to the other end if that spot is free; otherwise the copy goes next to it.
   const free = z => !kids(d, up).some(q => q.kind === p.kind && q.a[0] * p.a[0] >= 0 && Math.abs(q.a[2] - z) < 0.12);
-  const by = up.parent == null && Math.abs(p.a[2]) > 0.1 && free(-p.a[2]) ? -2 * p.a[2] : p.a[2] - 0.3 > -h * 0.95 ? -0.3 : 0.3;
+  const by = shiftBy ?? (up.parent == null && Math.abs(p.a[2]) > 0.1 && free(-p.a[2]) ? -2 * p.a[2] : p.a[2] - 0.3 > -h * 0.95 ? -0.3 : 0.3);
   const made = duplicate(d, p, half); d.parts.push(...made);
   shift(d, made[0], [0, 0, by]);
   if (up.parent == null) shift(d, made[0], sub(onSkin(up, made[0].a), made[0].a));
   if (twin) mirror(d, made[0]);
   return made[0];
+}
+// The parts to act on when several are selected: not the body, nothing that hangs from another selected part,
+// and one of each matching pair where the change reaches both sides anyway.
+export function tops(d, list, pairs = true) {
+  const on = new Set(list.filter(p => p.parent != null).map(p => p.id)), out = [];
+  for (const p of list) {
+    if (!on.has(p.id) || out.includes(p) || (pairs && out.some(q => q.twin === p.id))) continue;
+    let up = get(d, p.parent); while (up && !on.has(up.id)) up = get(d, up.parent);
+    if (!up) out.push(p);
+  }
+  return out;
+}
+// Copies several parts together and keeps their arrangement. Returns the copies, or null if there is no room for all of them.
+export function copyAll(d, list) {
+  const from = tops(d, list); if (!from.length) return [];
+  if (d.parts.length + from.reduce((n, p) => n + tree(d, p).length * (p.twin ? 2 : 1), 0) > MAX_PARTS) return null;
+  if (from.length === 1) return [copy(d, from[0])];
+  const zs = from.map(p => p.a[2]), lo = Math.min(...zs), hi = Math.max(...zs), r = root(d), end = len(sub(r.b, r.a)) / 2 * 0.95;
+  const clear = hi - lo + 0.25, by = [-clear, clear, -0.15, 0.15].find(b => lo + b > -end && hi + b < end) ?? -0.15;
+  return from.map(p => copy(d, p, by));
 }
 // Pulls a point back inside the body if it is floating off it.
 function onSkin(p, q) {
