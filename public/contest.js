@@ -3,7 +3,7 @@
 // In the block push the lanes are side by side. Each lane is worked out by itself, along +z from its start line at 0, and only put
 // in its place when it is drawn.
 // Sumo puts two Zooks in one ring, where they can push each other.
-import { Zook, makeWorld, hull, cross, STEP, WORLD_GROUPS } from './zook.js';
+import { Zook, FOUL, FLIGHT, makeWorld, hull, cross, STEP, WORLD_GROUPS } from './zook.js';
 import { describeFight } from './fight.js';
 
 export const MAX_PLAYERS = 8;
@@ -50,7 +50,7 @@ export class Contest {
       const { hooks, half } = this.rope = tugRope(designs);
       this.players = designs.map((d, i) => { const z = half - hooks[i][2] - middle(d); return player(new Zook(R, world, d, 0, i ? -z : z, { heading: i ? Math.PI : 0, team: i })); });
       const [a, b] = this.players.map(p => p.zook.torso), v = p => ({ x: p[0], y: p[1], z: p[2] });
-      const from = this.ends(); world.createImpulseJoint(R.JointData.rope(Math.hypot(...from[0].map((c, i) => c - from[1][i])), v(hooks[0]), v(hooks[1])), a, b, true);
+      const from = this.ends(); world.createImpulseJoint(R.JointData.rope(Math.hypot(...from[0].map((c, i) => c - from[1][i])), v(hooks[0]), v(hooks[1])), a, b, true); for (const p of this.players) p.zook.tied = true;
     } else if (this.rules.pairs) {
       this.ring = sumoRing(designs); const { gap } = this.ring;
       this.players = designs.map((d, i) => player(new Zook(R, world, d, 0, i ? gap + middle(d) : -gap - middle(d), { heading: i ? Math.PI : 0, team: i })));
@@ -70,7 +70,7 @@ export class Contest {
     if (this.failed()) return;
     const { players, over } = this, spots = this.rules.pairs && players.map(p => p.zook.position());
     players.forEach((p, i) => p.zook.drive(over ? null : this.rope ? { x: 0, z: i ? -60 : 60 } : spots ? spots[1 - i] : { x: 0, z: (this.rules.length || 30) + 6 }));
-    this.world.step(); this.time += STEP; if (this.failed()) return;
+    this.world.step(); this.time += STEP; if (this.failed()) return; for (const p of players) p.zook.settle(); if (this.flew()) return;
     if (this.rules.pairs) for (const p of players) p.wild = Math.max(...p.zook.bodies.map(({ rb }) => { const w = rb.angvel(); return Math.hypot(w.x, w.y, w.z); }));
     if (!over) { if (this.rope) this.tug(); else if (spots) this.wrestle(); else if (this.rules.block) this.push(players[0]); else this.race(players[0]); if (this.over) this.ended = this.time; }
     else if (this.time >= this.ended + SETTLE) this.done = true;
@@ -86,6 +86,10 @@ export class Contest {
     const [a, b] = this.players; if (out.length === 2 && out[0] && out[1] && a.wild !== b.wild) out[a.wild > b.wild ? 1 : 0] = false;
     if (!this.over) this.players.forEach((p, i) => { p.state = out[i] ? 'broke' : 'won'; p.time = out[i] ? null : this.time; if (out[i]) p.best = -Infinity; });
     if (!this.over) this.ended = this.time; this.over = this.done = true; return true;
+  }
+  flew() { // a Zook that flies is out, and loses to any that doesn't
+    if (this.over) return false; const out = this.players.map(p => p.zook.air > FLIGHT); if (!out.includes(true)) return false;
+    this.players.forEach((p, i) => { p.state = out[i] ? 'foul' : 'won'; p.time = out[i] ? null : this.time; }); this.over = true; this.ended = this.time; return true;
   }
   race(p) {
     const { length, limit } = this.rules, far = p.zook.tail();
@@ -111,9 +115,10 @@ export class Contest {
     this.players.forEach((p, i) => { p.state = lead < 0 ? 'draw' : lead === i ? 'won' : 'lost'; p.time = Math.abs(at) >= pull ? this.time : null; });
   }
   // gap: metres the last bit of the Zook still had to go. dist: metres the block was pushed.
-  results() { return this.players.map(p => ({ state: p.state, gap: this.rules.length ? p.state === 'broke' ? NOWHERE : round(Math.min(NOWHERE, Math.max(0, this.rules.length - p.best))) : 0, time: p.time && round(p.time), ...(this.rules.block && { dist: p.state === 'broke' ? 0 : round(p.best) }) })); }
+  results() { return this.players.map(p => ({ state: p.state, gap: this.rules.length ? BAD(p) ? NOWHERE : round(Math.min(NOWHERE, Math.max(0, this.rules.length - p.best))) : 0, time: p.time && round(p.time), ...(this.rules.block && { dist: BAD(p) ? 0 : round(p.best) }) })); }
   free() { this.world.free(); }
 }
+const BAD = r => r.state === 'broke' || r.state === 'foul'; // out, behind everyone who isn't
 const round = v => Math.round(v * 100) / 100;
 function blockTail(rb) { // the block's rearmost corner
   const q = rb.rotation(), x = Math.abs(2 * (q.x * q.z - q.w * q.y)), y = Math.abs(2 * (q.y * q.z + q.w * q.x)), z = Math.abs(1 - 2 * (q.x * q.x + q.y * q.y));
@@ -122,7 +127,7 @@ function blockTail(rb) { // the block's rearmost corner
 
 // ---------- scores ----------
 export function beats(event, a, b) {
-  if (EVENTS[event].pairs) return a.state === 'won'; if (a.state === 'broke' || b.state === 'broke') return a.state !== b.state && b.state === 'broke';
+  if (EVENTS[event].pairs) return a.state === 'won'; if (BAD(a) || BAD(b)) return !BAD(a);
   if (EVENTS[event].block) return a.dist > b.dist;
   return a.time || b.time ? !!a.time && (!b.time || a.time < b.time) : b.gap - a.gap > 0.05;
 }
@@ -137,7 +142,7 @@ export function pairUp(totals, met = []) {
 }
 export function describe(event, r) {
   if (EVENTS[event].live) return describeFight(r);
-  if (r.state === 'broke') return 'Came apart';
+  if (r.state === 'broke') return 'Came apart'; if (r.state === 'foul') return FOUL;
   if (EVENTS[event].pull) return r.state === 'won' ? (r.time ? `Won in ${r.time.toFixed(1)} s` : 'Won on distance') : r.state === 'lost' ? (r.time ? 'Pulled over' : 'Lost on distance') : 'Draw';
   if (EVENTS[event].pairs) return r.state === 'won' ? (r.time ? `Won in ${r.time.toFixed(1)} s` : 'Won on position') : r.state === 'lost' ? (r.time ? 'Out of the ring' : 'Lost on position') : 'Draw';
   if (EVENTS[event].block) return `${r.dist.toFixed(2)} m${r.state === 'fell' ? ', fell' : ''}`;

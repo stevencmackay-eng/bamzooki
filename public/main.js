@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import RAPIER from 'rapier';
-import { STEP, axes, lowest, add, sub, len, rig, hull, unit, dot, cross, FRAMES, ACTS, MAX_REACH, SPIN_TIME, acted, actPart, cooldown } from './zook.js';
+import { STEP, FOUL, FLIGHT, axes, lowest, add, sub, len, rig, hull, unit, dot, cross, FRAMES, ACTS, MAX_REACH, SPIN_TIME, acted, actPart, cooldown } from './zook.js';
 import { STARTERS, LIBRARY } from './designs.js';
 import * as E from './edit.js';
 import { art, adopt, MAX_PICTURES } from './pictures.js';
@@ -440,6 +440,7 @@ function hint(now) {
   if (testing) {
     const p = contest.players[0], r = p.state;
     if (hovering) return say('Hovering, so you can watch the legs.'); if (!p.zook.limbs.length) return say('Nothing on this Zook moves yet. Go back and add a leg.', true);
+    if (r === 'foul') return say(`${FOUL}: more than ${FLIGHT} seconds off the ground.`, true);
     if (r === 'broke') return say('It came apart, so it is out. Try gentler movement on its limbs.', true);
     if (r === 'done') return say(event === 'push' ? `${design.name} pushed the block ${p.best.toFixed(2)} metres.` : `${design.name} finished in ${p.time.toFixed(2)} seconds!`); if (r === 'fell') return say('Toppled! Go back and change its legs or its balance.', true);
     if (r === 'won') return say(`${design.name} beat Scuttler!`); if (r === 'lost') return say('Scuttler won this one. Try a wider or heavier Zook.', true); if (r === 'draw') return say('Nothing between them. That is a draw.');
