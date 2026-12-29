@@ -9,9 +9,9 @@
 // Nothing moves the body directly: motors bend the joints and friction at the feet does the rest.
 
 export const STEP = 1 / 120;
-const WORLD = 1, ZOOK = 2;
-export const WORLD_GROUPS = (WORLD << 16) | (WORLD | ZOOK);
-const ZOOK_GROUPS = (ZOOK << 16) | WORLD; // a Zook's own parts pass through each other
+const WORLD = 1;
+export const WORLD_GROUPS = (WORLD << 16) | 0xffff;
+const zookGroups = team => { const me = 2 << team; return (me << 16) | (0xffff & ~me); }; // a Zook's own parts pass through each other, but not through another team's
 
 // Motor strength. Softer legs sag; much stiffer ones make four-legged Zooks topple.
 export const TUNING = { stiffness: 60000, damping: 500, spiderStiffness: 200000, spiderDamping: 900, swivelStiffness: 3000, swivelDamping: 100, socketMass: 1.5, socketInertia: 0.2, grip: 1.4, density: 42, steadiness: 8, iterations: 16, maxTurn: 25 };
@@ -163,12 +163,14 @@ function bend(r, t, swivel) {
 }
 
 export class Zook {
-  constructor(R, world, design, x = 0, z = 0) {
+  // heading turns the whole Zook about its origin (radians, 0 faces +z). Zooks in one world need different teams to bump into each other.
+  constructor(R, world, design, x = 0, z = 0, { heading = 0, team = 0 } = {}) {
     this.world = world; this.design = design; this.cycle = 0; this.turn = 0; this.walk = 1; this.hover = false; this.fallen = 0;
     const T = TUNING, { parts } = design, byId = this.byId = Object.fromEntries(parts.map(p => [p.id, p]));
     const root = parts.find(p => p.parent == null);
     this.base = -lowest(parts) + 0.03;
-    const place = p => [p[0] + x, p[1] + this.base, p[2] + z];
+    const hs = Math.sin(heading), hc = Math.cos(heading), facing = { x: 0, y: Math.sin(heading / 2), z: 0, w: Math.cos(heading / 2) }, groups = zookGroups(team);
+    const place = p => [p[0] * hc + p[2] * hs + x, p[1] + this.base, p[2] * hc - p[0] * hs + z];
     // Which parts bend, and at which joint.
     this.limbs = []; const joint = {};
     for (const p of parts) {
@@ -180,7 +182,7 @@ export class Zook {
     }
     // One rigid body per joint; parts with no joint are stuck to their parent.
     this.bodies = []; this.partBody = {};
-    const make = origin => { const o = place(origin), rb = world.createRigidBody(R.RigidBodyDesc.dynamic().setTranslation(...o).setCanSleep(false).setAngularDamping(0.4)); const b = { rb, origin }; this.bodies.push(b); return b; };
+    const make = origin => { const o = place(origin), rb = world.createRigidBody(R.RigidBodyDesc.dynamic().setTranslation(...o).setRotation(facing).setCanSleep(false).setAngularDamping(0.4)); const b = { rb, origin, pts: [] }; this.bodies.push(b); return b; };
     const connect = (p, q, at, axis) => {
       const j = world.createImpulseJoint(R.JointData.revolute(xyz(sub(at, p.origin)), xyz(sub(at, q.origin)), xyz(axis)), p.rb, q.rb, true);
       j.configureMotorModel(R.MotorModel.AccelerationBased); return j;
@@ -192,16 +194,16 @@ export class Zook {
       else if (!j) b = this.partBody[p.parent];
       else if (j.role === 'knee') { b = make(p.a); j.r.knee = connect(this.partBody[p.parent], b, p.a, j.r.n); }
       else {
-        const socket = make(p.a), on = this.partBody[p.parent]; b = make(p.a);
+        const socket = make(p.a), on = this.partBody[p.parent]; b = make(p.a); socket.socket = true; // nothing to see, so recordings skip it
         const i = T.socketInertia; socket.rb.setAdditionalMassProperties(T.socketMass, xyz([0, 0, 0]), xyz([i, i, i]), { x: 0, y: 0, z: 0, w: 1 }, true);
         j.r.swivel = connect(on, socket, p.a, [0, 1, 0]); j.r.hip = connect(socket, b, p.a, j.r.n);
       }
       this.partBody[p.id] = b;
       const solids = hulls(p), size = len(sub(p.b, p.a)) / 2;
       const foot = j && (j.role === 'knee' || !j.r.two), mass = clamp(4.19 * size * p.w * p.d * T.density, p === root ? 4 : j ? 0.6 : 0.05, 30);
-      for (const pts of solids) {
-        const shape = R.ColliderDesc.convexHull(new Float32Array(pts.flatMap(q => sub(q, b.origin))));
-        if (shape) world.createCollider(shape.setMass(mass / solids.length).setFriction(foot || this.sticky?.has(p.parent) ? T.grip : 0.5).setCollisionGroups(ZOOK_GROUPS), b.rb);
+      for (const solid of solids) {
+        const pts = solid.flatMap(q => sub(q, b.origin)), shape = R.ColliderDesc.convexHull(new Float32Array(pts)); b.pts.push(...pts);
+        if (shape) world.createCollider(shape.setMass(mass / solids.length).setFriction(foot || this.sticky?.has(p.parent) ? T.grip : 0.5).setCollisionGroups(groups), b.rb);
       }
       if (foot || this.sticky?.has(p.parent)) (this.sticky ??= new Set()).add(p.id);
       for (const c of parts) if (c.parent === p.id) visit(c);
@@ -211,6 +213,17 @@ export class Zook {
   }
   remove() { for (const b of this.bodies) this.world.removeRigidBody(b.rb); }
   position() { return this.torso.translation(); }
+  // How far the rearmost point of the whole body has got along z.
+  tail() {
+    let m = Infinity;
+    for (const b of this.bodies) {
+      if (b.socket) continue; const o = b.rb.translation().z, P = b.pts, r = b.reach ??= Math.sqrt(P.reduce((q, _, i) => i % 3 ? q : Math.max(q, P[i] ** 2 + P[i + 1] ** 2 + P[i + 2] ** 2), 0));
+      if (o - r >= m) continue;
+      const q = b.rb.rotation(), zx = 2 * (q.x * q.z - q.w * q.y), zy = 2 * (q.y * q.z + q.w * q.x), zz = 1 - 2 * (q.x * q.x + q.y * q.y);
+      for (let i = 0; i < P.length; i += 3) { const z = o + zx * P[i] + zy * P[i + 1] + zz * P[i + 2]; if (z < m) m = z; }
+    }
+    return m;
+  }
   forward() { const q = this.torso.rotation(); return { x: 2 * (q.x * q.z + q.w * q.y), z: 1 - 2 * (q.x * q.x + q.y * q.y) }; }
   upright() { const q = this.torso.rotation(); return 1 - 2 * (q.x * q.x + q.z * q.z); }
   setHover(R, on) {

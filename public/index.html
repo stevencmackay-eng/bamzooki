@@ -57,12 +57,14 @@ h3{font-size:18px;margin:14px 0 6px}
 #clock{position:absolute;left:50%;top:14px;transform:translateX(-50%);background:var(--deep);border-radius:14px;padding:6px 16px;text-align:center;pointer-events:none}#clock b{display:block;font-size:30px;font-weight:800;line-height:1.1;font-variant-numeric:tabular-nums}#clock span{font-size:14px;color:var(--soft)}#clock.late{background:var(--hot);color:var(--deep)}#clock.late span{color:var(--deep)}
 #stage{position:absolute;left:50%;top:14px;transform:translateX(-50%);width:max-content;max-width:calc(100% - 28px);padding:12px 24px;border-radius:18px;background:var(--deep);text-align:center;pointer-events:none}#stage h2{font-size:32px;line-height:1.05;margin:0}#stage p{margin:4px 0 0;color:var(--soft)}
 #count{position:absolute;inset:0;display:grid;place-items:center;font-size:170px;font-weight:800;color:var(--hot);pointer-events:none}
-.tag{position:absolute;left:0;top:0;padding:5px 12px;border-radius:12px;background:var(--deep);white-space:nowrap;text-align:center;pointer-events:none}.tag b{display:block;color:var(--lime);font-variant-numeric:tabular-nums}
+.tag{position:absolute;left:0;top:0;padding:3px 10px;border-radius:11px;border:2px solid;background:var(--deep);font-size:15px;white-space:nowrap;pointer-events:none}
+#board{position:absolute;left:14px;top:14px;width:250px;padding:6px 12px;border-radius:14px;background:var(--deep);font-size:15px;pointer-events:none}#board p{display:grid;grid-template-columns:12px 1fr auto;gap:8px;align-items:center;margin:0;padding:4px 0}#board i{width:12px;height:12px;border-radius:4px}#board span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#board b{font-weight:500;color:var(--soft);font-variant-numeric:tabular-nums}#board .me span{font-weight:800;color:var(--lime)}
+#watch{right:14px;bottom:14px}
 #link{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:var(--hot);color:var(--deep);padding:10px 18px;border-radius:14px;margin:0;font-weight:500}
 body.show{grid-template-columns:1fr;grid-template-rows:1fr}body.show aside{display:none}
-#score{display:grid;grid-template-columns:1fr 1fr;gap:10px;text-align:center}#score div{background:var(--deep);border-radius:14px;padding:10px;overflow-wrap:anywhere}#score b{display:block;font-size:52px;line-height:1;font-weight:800;color:var(--lime)}
-.line{display:grid;grid-template-columns:1fr auto 1fr;gap:10px;padding:10px 0;border-bottom:1px solid var(--mid);text-align:center}.line .won{color:var(--lime);font-weight:800}#table{margin-bottom:14px}#verdict{overflow-wrap:anywhere}
-@media(max-width:760px){body{grid-template-columns:minmax(0,1fr);grid-template-rows:50svh minmax(0,1fr)}#hud b{font-size:32px}.bar button{padding:4px 9px}#cams{max-width:34%}#cube{width:72px;height:72px;margin:0 2px 0 8px;zoom:.8}#clock{top:64px}.pair{grid-template-columns:1fr;gap:4px}#count{font-size:110px}#stage h2{font-size:26px}}
+#table{overflow-x:auto;margin-bottom:14px}#table table{width:100%;border-collapse:collapse;font-size:15px}#table td,#table thead th{white-space:nowrap}#table th,#table td{padding:8px;border-bottom:1px solid var(--mid);text-align:left;vertical-align:top;font-variant-numeric:tabular-nums}#table thead th{color:var(--soft);font-weight:500}#table tbody th{font-weight:500;overflow-wrap:anywhere;min-width:90px}#table small{display:block;color:var(--soft)}#table .won small{color:var(--lime)}#table td.total{font-size:26px;font-weight:800;line-height:1.1;color:var(--lime)}#table .me th{font-weight:800;color:var(--lime)}
+#over{width:min(760px,calc(100% - 28px))}#verdict{overflow-wrap:anywhere}
+@media(max-width:760px){body{grid-template-columns:minmax(0,1fr);grid-template-rows:50svh minmax(0,1fr)}#hud b{font-size:32px}.bar button{padding:4px 9px}#cams{max-width:34%}#cube{width:72px;height:72px;margin:0 2px 0 8px;zoom:.8}#clock{top:64px}.pair{grid-template-columns:1fr;gap:4px}#count{font-size:110px}#stage h2{font-size:26px}#stage{padding:8px 14px}#board{top:112px;width:200px;font-size:13px;padding:4px 9px}#board p{padding:2px 0}.tag{font-size:13px;padding:2px 7px}}
 </style>
 <script type="importmap">{"imports":{
 "three":"/lib/three/build/three.module.min.js",
@@ -76,7 +78,8 @@ body.show{grid-template-columns:1fr;grid-template-rows:1fr}body.show aside{displ
 <div id="hud" hidden><b id="time">0.0</b> s<p id="dist"></p></div>
 <div id="clock" hidden><b id="left">0:00</b><span id="versus"></span></div>
 <div id="stage" hidden><h2 id="event"></h2><p id="banner" role="status"></p></div><div id="count" hidden></div>
-<div class="tag" id="tag0" hidden></div><div class="tag" id="tag1" hidden></div>
+<div id="tags" hidden></div><div id="board" hidden></div>
+<div class="bar" id="watch" hidden><button data-w="all">Everyone</button><button data-w="me">My Zook</button></div>
 <p id="link" hidden>Connection lost. Reconnecting…</p>
 <p id="say" role="status">Loading the 3D engine…</p></div>
 <aside>
@@ -84,9 +87,10 @@ body.show{grid-template-columns:1fr;grid-template-rows:1fr}body.show aside{displ
 <div id="files"><button id="online" style="width:100%;margin-bottom:7px;background:var(--lime);color:var(--deep)">Play online</button></div>
 <div class="top"><input type="text" id="name" maxlength="30" aria-label="Zook name"><button id="save">Save</button></div>
 <div class="g2" id="shelfrow" style="margin-top:7px"><button id="open">My Zooks</button><button id="new">New Zook</button></div>
+<p class="note" id="shelfnote" hidden>Open My Zooks to use one you saved earlier.</p>
 <button id="go">Test</button>
 <section id="testing" hidden>
-<h2>Contest</h2><div class="g3" id="events"></div>
+<h2>Contest</h2><div class="g2" id="events"></div>
 <div class="g2" style="margin-top:10px"><button id="again">Run again</button><button id="hover" aria-pressed="false">Hover</button></div>
 <p class="note">Your Zook is on its own now. It heads for its task by itself, so how you built it is all that counts. Hover lifts it up so you can watch its legs.</p>
 <h2>Last runs</h2><div id="runs"></div>
@@ -115,11 +119,11 @@ body.show{grid-template-columns:1fr;grid-template-rows:1fr}body.show aside{displ
 <div><h3>Join a match</h3><label class="f">Match code<input type="text" id="code-in" maxlength="5" autocomplete="off" autocapitalize="characters" spellcheck="false"></label><button id="join" class="big">Join</button></div></div>
 <button id="solo" style="width:100%">Just build and practise</button></dialog>
 <dialog id="lobby"><h2>Match <span id="bigcode"></span></h2><p id="rules"></p>
-<div id="sharing"><p class="note">Send this link to the person you want to play.</p><div class="top"><input type="text" id="share" readonly aria-label="Link to this match"><button id="copylink">Copy link</button></div></div>
-<h3>Players</h3><div id="people"></div><p id="hold" class="note">Waiting for the other player to start the match.</p>
+<div id="sharing"><p class="note">Send this link to the people you want to play. Up to eight can join.</p><div class="top"><input type="text" id="share" readonly aria-label="Link to this match"><button id="copylink">Copy link</button></div></div>
+<h3>Players <span id="howmany"></span></h3><div id="people"></div><p id="hold" class="note">Waiting for the host to start the match.</p>
 <button id="begin" class="big">Start building</button><button id="leave1" style="width:100%;margin-top:8px">Leave</button></dialog>
-<dialog id="over"><h2 id="verdict"></h2><div id="score"></div><div id="table"></div>
-<button id="rematch" class="big">Play again</button><div class="g2" style="margin-top:8px"><button id="keep">Keep my Zook</button><button id="leave2">Leave</button></div></dialog>
+<dialog id="over"><h2 id="verdict"></h2><div id="table"></div>
+<button id="rematch" class="big">Play again</button><button id="startnow" style="width:100%;margin-top:8px" hidden></button><div class="g2" style="margin-top:8px"><button id="keep">Keep my Zook</button><button id="leave2">Leave</button></div></dialog>
 <dialog id="box"><h2>My Zooks</h2><div id="list"></div><p class="note">Saved Zooks stay in this browser.</p>
 <h2>Starter Zooks</h2><div class="g3" id="starters"></div>
 <h2>Zook code</h2><p class="note">Copy this to keep a spare, or paste one in and load it.</p>

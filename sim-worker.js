@@ -1,12 +1,11 @@
-// Runs contests away from the main thread, so messages keep flowing while the physics is worked out.
+// Works out contests away from the main thread, for when no player's browser can.
 import { parentPort } from 'node:worker_threads';
 import R from '@dimforge/rapier3d-compat';
-import { record } from './public/contest.js';
+import { record, pack } from './public/contest.js';
 const ready = R.init();
 parentPort.on('message', async ({ id, event, designs }) => {
-  await ready;
   try {
-    const r = record(R, event, designs);
-    parentPort.postMessage({ id, show: { ...r, frames: Buffer.from(r.frames.buffer).toString('base64') } });
+    await ready; const { frames, ...heat } = record(R, event, designs);
+    parentPort.postMessage({ id, heat: { ...heat, data: Buffer.from(await pack({ ...heat, frames })).toString('base64') } });
   } catch (e) { parentPort.postMessage({ id, error: String(e) }); }
 });

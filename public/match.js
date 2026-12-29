@@ -1,6 +1,6 @@
 // Online matches: the connection to the server and the screens around it.
-// `game` is the builder: { startBuild(design), stopBuild(), show(show, names, startsAt), endShow(), design(), keep(), idle() }.
-import { EVENTS, describe } from './contest.js';
+// `game` is the builder: { startBuild(design), stopBuild(), show(show, my place in it, clock), endShow(), design(), keep(), idle() }.
+import { EVENTS, MAX_PLAYERS, eventsFor, describe } from './contest.js';
 import { trim } from './edit.js';
 import * as store from './store.js';
 const $ = id => document.getElementById(id);
@@ -8,8 +8,8 @@ const seats = { get: c => { try { return sessionStorage.getItem('seat-' + c); } 
 const el = (tag, text, cls) => { const e = document.createElement(tag); e.textContent = text; if (cls) e.className = cls; return e; };
 
 export function matches(game) {
-  let ws = null, room = null, code = null, skew = -Infinity, phase = null, results = [], left = false, tries = 0, sent = '', mine = null, dirty = null, pics = new Set(); // pics: pictures the server already has
-  const now = () => Date.now() + (Number.isFinite(skew) ? skew : 0); // the server's clock, so both players see the same countdown
+  let ws = null, room = null, code = null, skew = -Infinity, phase = null, left = false, tries = 0, sent = '', mine = null, dirty = null, heater = null, pics = new Set(); // pics: pictures the server already has
+  const now = () => Date.now() + (Number.isFinite(skew) ? skew : 0); // the server's clock, so everyone sees the same countdown
   const send = m => { if (ws?.readyState === 1) ws.send(JSON.stringify(m)); };
   const open = d => { if (!d.open) d.showModal(); }, shut = (...ds) => ds.forEach(d => d.open && d.close());
   const problem = t => { $('oops').textContent = t; $('oops').hidden = !t; };
@@ -31,18 +31,19 @@ export function matches(game) {
     refused(m) { if (code) seats.drop(code); home(m.text); },
     error(m) { $('banner').textContent = m.text; },
     room(m) {
-      const was = phase; room = m; phase = m.phase; const rival = m.players[1 - m.you];
+      const was = phase; room = m; phase = m.phase; const rivals = m.players.filter((_, i) => i !== m.you);
       shut($('home')); if (phase !== 'lobby') shut($('lobby')); if (phase !== 'over') shut($('over'));
       if (phase === 'lobby') lobby();
       if (phase === 'build') {
-        if (was !== 'build') { results = []; sent = ''; pics = new Set(); game.startBuild(was === null && mine); mine = null; }
-        $('versus').textContent = `against ${rival.name}${!rival.here ? ' (offline)' : rival.ready ? ' (finished)' : ''}`;
+        if (was !== 'build') { sent = ''; pics = new Set(); game.startBuild(was === null && mine); mine = null; }
+        $('versus').textContent = rivals.length === 1 ? `against ${rivals[0].name}${!rivals[0].here ? ' (offline)' : rivals[0].ready ? ' (finished)' : ''}` : `${rivals.filter(p => p.ready).length} of ${rivals.length} rivals finished`;
         $('ready').textContent = m.players[m.you].ready ? 'Keep building' : 'I’m finished'; $('ready').setAttribute('aria-pressed', m.players[m.you].ready);
       }
       if (phase === 'contest' && was !== 'contest') { game.stopBuild(); $('event').textContent = 'Time’s up!'; $('banner').textContent = 'The Zooks are walking to the start line.'; }
       if (phase === 'over') over();
     },
-    show(m) { results[m.round - 1] = m; game.show(m, room.players.map(p => p.name), () => (now() - m.startsAt) / 1000); },
+    show(m) { game.show(m, room.entry, () => (now() - m.startsAt) / 1000); },
+    work(m) { heater ??= new Worker('heat-worker.js', { type: 'module' }); heater.onerror = () => { heater = null; }; heater.postMessage(m); }, // a heat for this browser to work out; if it fails the server asks someone else
   };
 
   function home(text = '') {
@@ -51,17 +52,24 @@ export function matches(game) {
   }
   function invited(c) { $('code-in').value = c; $('home').classList.toggle('invited', !!c); $('intro').textContent = c ? 'You’ve been invited to a match. Say who you are, then join.' : 'Build a creature against the clock, then watch it compete. Once a contest starts, nobody can steer: how you built it is all that counts.'; }
   function lobby() {
-    if (phase === 'lobby') game.idle(true); open($('lobby')); const link = `${location.origin}/#${room.code}`, host = room.you === 0, full = room.players.length === 2;
-    $('share').value = link; $('bigcode').textContent = room.code; $('rules').textContent = `${room.minutes} minutes to build, then ${Object.values(EVENTS).map(e => e.name.toLowerCase()).join(', ')}.`;
-    $('people').replaceChildren(...room.players.map((p, i) => el('p', p.name + (i === room.you ? ' (you)' : '') + (p.here ? '' : ', offline')))); if (!full) $('people').append(el('p', 'Waiting for someone to join…', 'note'));
-    $('begin').hidden = !host; $('begin').disabled = !full || !room.players.every(p => p.here); $('hold').hidden = host; $('sharing').hidden = full;
+    if (phase === 'lobby') game.idle(true); open($('lobby')); const link = `${location.origin}/#${room.code}`, host = room.you === room.host, n = room.players.length, near = room.players.filter(p => p.here).length, names = eventsFor(near % 2 ? 1 : 2).map(e => EVENTS[e].name.toLowerCase());
+    $('share').value = link; $('bigcode').textContent = room.code; $('rules').textContent = `${room.minutes} minutes to build, then ${names.slice(0, -1).join(', ')} and ${names.at(-1)}.${near % 2 ? ' An even number of players adds one-on-one sumo.' : ''}`;
+    $('people').replaceChildren(...room.players.map((p, i) => el('p', p.name + (i === room.you ? ' (you)' : i === room.host ? ' (host)' : '') + (p.here ? '' : ', offline')))); if (near < 2) $('people').append(el('p', 'Waiting for someone to join…', 'note')); $('howmany').textContent = `${n} of ${MAX_PLAYERS}`;
+    $('begin').hidden = !host; $('begin').disabled = near < 2; $('begin').textContent = near < 2 ? 'Start building' : `Start building with ${near} players`; $('hold').hidden = host; $('sharing').hidden = near >= MAX_PLAYERS;
   }
   function over() {
-    const [a, b] = room.points, me = room.you, rival = room.players[1 - me]; game.endShow(); open($('over'));
-    $('verdict').textContent = a === b ? 'It’s a draw!' : (a > b ? 0 : 1) === me ? 'You win!' : `${rival?.name || 'The other player'} wins!`;
-    $('score').replaceChildren(...[0, 1].map(i => { const d = el('div', ''); d.append(el('b', room.points[i]), el('span', room.players[i]?.name || 'Left')); return d; }));
-    $('table').replaceChildren(...results.filter(Boolean).map(r => { const row = el('div', '', 'line'); row.append(el('span', describe(r.event, r.results[0]), r.winner === 0 ? 'won' : ''), el('strong', EVENTS[r.event].name), el('span', describe(r.event, r.results[1]), r.winner === 1 ? 'won' : '')); return row; }));
-    const p = room.players[me]; $('rematch').disabled = !rival; $('rematch').textContent = p.ready ? `Waiting for ${rival?.name || 'them'}…` : rival?.ready ? `${rival.name} wants a rematch. Play again` : 'Play again'; $('rematch').setAttribute('aria-pressed', p.ready);
+    const { entries: E, entry: me, log } = room, order = E.map((_, i) => i).sort((a, b) => E[b].points - E[a].points || a - b), top = order.filter(i => E[i].points === E[order[0]].points); game.endShow(); open($('over'));
+    $('verdict').textContent = top.length > 1 ? (E.length === 2 ? 'It’s a draw!' : `${top.map(i => i === me ? 'You' : E[i].name).join(', ')} share first place!`) : top[0] === me ? 'You win!' : `${E[top[0]].name} wins!`;
+    const table = el('table', ''), head = el('tr', ''), wrap = el('thead', ''), body = el('tbody', ''); head.append(el('th', ''), el('th', 'Points'), ...log.map(r => el('th', EVENTS[r.event].name))); wrap.append(head); table.append(wrap, body);
+    for (const i of order) {
+      const row = el('tr', '', i === me ? 'me' : ''); row.append(el('th', E[i].name), el('td', E[i].points, 'total'));
+      for (const r of log) { const most = Math.max(...r.points), c = el('td', describe(r.event, r.results[i]), r.points[i] && r.points[i] === most ? 'won' : ''); c.append(el('small', `+${r.points[i]}`)); row.append(c); }
+      body.append(row);
+    }
+    $('table').replaceChildren(table);
+    const p = room.players[room.you], near = room.players.filter(q => q.here), set = near.filter(q => q.ready).length;
+    $('rematch').disabled = near.length < 2; $('rematch').textContent = near.length < 2 ? 'Everyone else has left' : p.ready ? `Waiting for the others (${set} of ${near.length} ready)` : set ? `Play again (${set} of ${near.length} ready)` : 'Play again'; $('rematch').setAttribute('aria-pressed', p.ready);
+    $('startnow').hidden = !(room.you === room.host && p.ready && near.length > 2); $('startnow').textContent = `Start now with all ${near.length} players`;
   }
 
   $('player').value = store.name.get(); $('player').oninput = () => store.name.set($('player').value);
@@ -73,6 +81,7 @@ export function matches(game) {
   $('copylink').onclick = async () => { try { await navigator.clipboard.writeText($('share').value); $('copylink').textContent = 'Copied'; } catch { $('share').select(); $('copylink').textContent = 'Press Ctrl+C'; } setTimeout(() => { $('copylink').textContent = 'Copy link'; }, 1800); };
   $('begin').onclick = () => send({ type: 'start' });
   $('ready').onclick = () => { push(); send({ type: 'ready', ready: !room.players[room.you].ready }); };
+  $('startnow').onclick = () => send({ type: 'start' });
   $('rematch').onclick = () => send({ type: 'ready', ready: !room.players[room.you].ready });
   $('keep').onclick = () => { $('keep').textContent = game.keep() ? 'Saved in My Zooks' : 'Could not save'; setTimeout(() => { $('keep').textContent = 'Keep my Zook'; }, 1800); };
   const leave = () => { send({ type: 'leave' }); if (code) seats.drop(code); home(); };
