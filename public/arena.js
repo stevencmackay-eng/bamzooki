@@ -2,7 +2,7 @@
 // `kit` comes from the builder: { R, scene, camera, orbit, canvas, floor, shape(mesh, part), material(part, selected), adopt(design) }.
 import * as THREE from 'three';
 import { sub } from './zook.js';
-import { Contest, EVENTS, MIDDLE, HURDLE, BLOCK, FPS, MARKS, describe, sumoRing, unpack, visible } from './contest.js';
+import { Contest, EVENTS, MIDDLE, HURDLE, BLOCK, LANE, FPS, MARKS, describe, sumoRing, unpack, visible } from './contest.js';
 
 export const COLOURS = ['#ff5a36', '#19a7a0', '#ffb300', '#5a2bb8', '#ff6fb1', '#2467e8', '#6aa800', '#8a5a34']; // one for each player
 const $ = id => document.getElementById(id), up = new THREE.Vector3(0, 1, 0);
@@ -46,6 +46,16 @@ export function makeArena({ R, scene, camera, orbit, canvas, floor, shape, mater
         const contest = new Contest(R, event, [designs[i]]); heats.push({ who: [i], contest, host: lane, turn, actors: actors(contest, lane) });
       });
       at.extent = far;
+    } else if (EVENTS[event].block) { // lanes side by side, the first player on the left as seen from behind, with a line every metre
+      const long = 12, wide = LANE; root.position.set(0, 0, practice ? 0 : -4);
+      who.forEach(([i], k) => {
+        const c = COLOURS[i % 8], host = new THREE.Group(); host.position.x = ((n - 1) / 2 - k) * wide; root.add(host);
+        const strip = (w, l, x, z, m, y) => { const o = own(new THREE.PlaneGeometry(w, l), m, host); o.rotation.x = -Math.PI / 2; o.position.set(x, y, z); };
+        strip(wide, long, 0, long / 2, flat(c, 0.16), 0.004); for (const s of [-1, 1]) strip(0.08, long, s * wide / 2, long / 2, flat('#5a2bb8', 1, 3), 0.007);
+        for (let z = 1; z <= long; z++) strip(wide, z % 5 ? 0.025 : 0.08, 0, z, flat('#5a2bb8', z % 5 ? 0.5 : 1, 2), 0.006); strip(wide, 0.18, 0, EVENTS[event].block, flat(c, 1, 3), 0.008);
+        const contest = new Contest(R, event, [designs[i]]); heats.push({ who: [i], contest, host, turn: 0, actors: actors(contest, host) });
+      });
+      at.extent = Math.max(4, n * wide / 2);
     } else if (EVENTS[event].pull) { // lanes side by side, each with a line either side of the middle
       root.position.set(0, 0, 0); const pull = EVENTS[event].pull, set = who.map(w => new Contest(R, event, w.map(i => designs[i]))), across = n > 2 && n % 2 === 0 ? 2 : 1, rows = Math.ceil(n / across);
       const long = Math.max(...set.map(c => Math.max(...c.players.map(p => Math.abs(p.zook.position().z))))) + pull + 1.5, wide = 3.6;
@@ -112,10 +122,10 @@ export function makeArena({ R, scene, camera, orbit, canvas, floor, shape, mater
     // The table on the left: who is ahead right now, then the points.
     const gap = [], shut = [], lead = [];
     for (const h of heats) if (h.rope) { h.who.forEach((i, j) => { lead[i] = h.flag.position.z * (j ? -1 : 1); }); }
-    for (const h of heats) h.who.forEach(i => { const r = s.results[i]; shut[i] = end || t >= h.time; gap[i] = shut[i] ? (r.time && !sumo ? r.time - 1e6 : r.gap) : (h.marks[Math.min(Math.floor(Math.max(0, t) * MARKS), h.marks.length - 1)] ?? 0) / 100; });
-    names.forEach((_, i) => { const text = shut[i] ? describe(s.event, s.results[i]) + (end && s.points[i] ? ` +${s.points[i]}` : '') : EVENTS[s.event].pull ? (lead[i] >= 0.05 ? `${lead[i].toFixed(1)} m ahead` : '') : sumo ? '' : `${gap[i].toFixed(1)} m to go`, b = s.rows[i].lastChild; if (b.textContent !== text) b.textContent = text; });
+    for (const h of heats) h.who.forEach(i => { const r = s.results[i]; shut[i] = end || t >= h.time; gap[i] = shut[i] ? (EVENTS[s.event].block ? -r.dist : r.time && !sumo ? r.time - 1e6 : r.gap) : (h.marks[Math.min(Math.floor(Math.max(0, t) * MARKS), h.marks.length - 1)] ?? 0) / 100 * (EVENTS[s.event].block ? -1 : 1); });
+    names.forEach((_, i) => { const text = shut[i] ? describe(s.event, s.results[i]) + (end && s.points[i] ? ` +${s.points[i]}` : '') : EVENTS[s.event].pull ? (lead[i] >= 0.05 ? `${lead[i].toFixed(1)} m ahead` : '') : sumo ? '' : EVENTS[s.event].block ? `${(-gap[i]).toFixed(1)} m` : `${gap[i].toFixed(1)} m to go`, b = s.rows[i].lastChild; if (b.textContent !== text) b.textContent = text; });
     order(sumo ? heats.flatMap(h => h.who) : names.map((_, i) => i).sort((a, b) => gap[a] - gap[b] || a - b));
-    aim(sumo ? at.extent : reach); label(); return showing;
+    aim(sumo || EVENTS[s.event].block ? at.extent : reach); label(); return showing;
   }
   function verdict(s) {
     const top = Math.max(...s.points), won = s.names.filter((_, i) => s.points[i] === top && top > 0);
@@ -137,12 +147,12 @@ export function makeArena({ R, scene, camera, orbit, canvas, floor, shape, mater
   function watch(mode, quick = false) { if (!quick) view = mode; at.mode = mode; free = false; at.jump = quick; press(); }
   for (const b of $('watch').children) b.onclick = () => watch(b.dataset.w);
   function aim(reach) {
-    const { me } = showing, h = heats.find(q => q.who.includes(me)), sumo = !!EVENTS[showing.event].pairs, turn = h?.turn || 0; way.set(0, 0, 1).applyAxisAngle(up, turn);
-    at.reach += (Math.max(reach + 1.6, sumo ? 0 : MIDDLE + 1.5) - at.reach) * 0.04; at.span = at.mode === 'me' ? 7 : at.reach;
+    const { me } = showing, h = heats.find(q => q.who.includes(me)), sumo = !!EVENTS[showing.event].pairs, lanes = !!EVENTS[showing.event].block, turn = h?.turn || 0; way.set(0, 0, 1).applyAxisAngle(up, turn);
+    at.reach += (Math.max(reach + 1.6, sumo || lanes ? 0 : MIDDLE + 1.5) - at.reach) * 0.04; at.span = at.mode === 'me' ? 7 : at.reach;
     if (free) return; const v2 = Math.tan(camera.fov * Math.PI / 360), h2 = v2 * camera.aspect;
     if (at.mode === 'me' && h && !sumo) { look.copy(spot[me]).setY(0.4).addScaledVector(way, 1.2); to.copy(spot[me]).setY(2.6).addScaledVector(way, -4.4 * Math.max(1, 0.9 / camera.aspect)); }
     else {
-      const r = at.mode === 'me' && h ? h.radius + 0.5 : at.reach, tilt = 0.72; if (at.mode === 'me' && h) look.copy(h.host.position); else look.set(0, 0, 0);
+      const r = at.mode === 'me' && h ? h.radius + 0.5 : at.reach, tilt = 0.72; if (at.mode === 'me' && h) look.copy(h.host.position); else look.set(0, 0, lanes ? spot.slice(0, showing.names.length).reduce((z, q) => z + q.z, 0) / showing.names.length + 0.5 : 0);
       const d = r * Math.cos(tilt) * 0.55 + Math.max(r / h2, r * Math.sin(tilt) * 1.25 / v2); to.copy(look).addScaledVector(way, -Math.cos(tilt) * d).setY(Math.sin(tilt) * d); look.addScaledVector(way, -r * 0.08);
     }
     const k = at.jump ? 1 : 0.07; at.jump = false; camera.position.lerp(to, k); orbit.target.lerp(look, k);

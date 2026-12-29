@@ -386,7 +386,7 @@ const spar = () => ({ ...STARTERS.scuttler(), name: 'Scuttler' }); // someone to
 function spawn() { hovering = false; press($('hover'), false); const f = event === 'fight'; $('hud').hidden = $('say').hidden = $('hover').disabled = f; $('testnote').textContent = f ? 'Steer with W A S D or the arrow keys, and left click for your action. Watch for red circles, where rocks land, and for ground that flashes and cracks.' : 'Your Zook is on its own now. It heads for its task by itself, so how you built it is all that counts. Hover lifts it up so you can watch its legs.';
   if (f) { arena.clear(); contest = null; return brawl(); } if (ring.close()) { ring.halt(); followCam(); }
   contest = arena.stage(event, EVENTS[event].pairs ? [design, spar()] : [design], undefined, true); }
-function log(r) { runs.unshift({ name: design.name, text: `${EVENTS[event].name} ${describe(event, r)}`, good: EVENTS[event].pairs ? r.state === 'won' : !!r.time }); runs.length = Math.min(runs.length, 6); showRuns(); }
+function log(r) { runs.unshift({ name: design.name, text: `${EVENTS[event].name} ${describe(event, r)}`, good: EVENTS[event].pairs ? r.state === 'won' : EVENTS[event].block ? r.dist > 1 : !!r.time }); runs.length = Math.min(runs.length, 6); showRuns(); }
 function showRuns() { $('runs').replaceChildren(...runs.map(r => { const p = document.createElement('p'), n = document.createElement('span'), t = document.createElement(r.good ? 'b' : 'span'); n.textContent = r.name; t.textContent = r.text; p.append(n, t); return p; })); if (!runs.length) $('runs').innerHTML = '<p class="note">No runs yet.</p>'; }
 function chooseEvent(e) { event = e; for (const b of $('events').children) press(b, b.dataset.e === e); if (testing) spawn(); }
 $('events').innerHTML = [...ORDER, 'fight'].map(e => `<button data-e="${e}">${EVENTS[e].name}</button>`).join('');
@@ -440,10 +440,11 @@ function hint(now) {
   if (testing) {
     const p = contest.players[0], r = p.state;
     if (hovering) return say('Hovering, so you can watch the legs.'); if (!p.zook.limbs.length) return say('Nothing on this Zook moves yet. Go back and add a leg.', true);
-    if (r === 'done') return say(`${design.name} finished in ${p.time.toFixed(2)} seconds!`); if (r === 'fell') return say('Toppled! Go back and change its legs or its balance.', true);
+    if (r === 'broke') return say('It came apart, so it is out. Try gentler movement on its limbs.', true);
+    if (r === 'done') return say(event === 'push' ? `${design.name} pushed the block ${p.best.toFixed(2)} metres.` : `${design.name} finished in ${p.time.toFixed(2)} seconds!`); if (r === 'fell') return say('Toppled! Go back and change its legs or its balance.', true);
     if (r === 'won') return say(`${design.name} beat Scuttler!`); if (r === 'lost') return say('Scuttler won this one. Try a wider or heavier Zook.', true); if (r === 'draw') return say('Nothing between them. That is a draw.');
-    if (r === 'stuck') return say('It stopped getting anywhere, so the run ended.', true); if (r === 'late') return say(event === 'push' ? 'Out of time before the block got there.' : 'Out of time. Go back and give it a better step.', true);
-    return say(event === 'push' ? `${design.name} is pushing the block to the middle.` : event === 'sumo' ? 'Scuttler is the sparring partner. Push it out of the ring!' : event === 'tug' ? 'Scuttler is on the other end of the rope. Pull the flag over your line!' : `${design.name} is heading for the middle. Its whole body has to get in.`);
+    if (r === 'stuck') return say('It stopped getting anywhere, so the run ended.', true); if (r === 'late') return say('Out of time. Go back and give it a better step.', true);
+    return say(event === 'push' ? `${design.name} has ten seconds to push the block as far as it can.` : event === 'sumo' ? 'Scuttler is the sparring partner. Push it out of the ring!' : event === 'tug' ? 'Scuttler is on the other end of the rope. Pull the flag over your line!' : `${design.name} is heading for the middle. Its whole body has to get in.`);
   }
   if (placing) return say(`Click your Zook where the ${LIBRARY[placing].name.toLowerCase()} should go.`);
   if (design.parts.length === 1) return say('This is the start of your Zook. Pick a part to add to it.');
@@ -465,7 +466,7 @@ function frame(now) {
       owed = Math.min(owed + dt, 0.05); while (owed >= STEP) { tick(); owed -= STEP; }
       arena.follow();
       const p = contest.players[0], q = p.zook.position(); at = new THREE.Vector3(q.x, 0.4, q.z);
-      $('time').textContent = (p.time ?? contest.time).toFixed(1); $('dist').textContent = EVENTS[event].length ? `${Math.max(0, EVENTS[event].length - Math.max(p.best, -300)).toFixed(1)} m to go` : '';
+      $('time').textContent = (p.time ?? contest.time).toFixed(1); $('dist').textContent = EVENTS[event].length ? `${Math.max(0, EVENTS[event].length - Math.max(p.best, -300)).toFixed(1)} m to go` : EVENTS[event].block ? `${Math.max(0, p.best).toFixed(1)} m pushed` : '';
     }
     if (at) { const to = at.sub(look).multiplyScalar(0.08); look.add(to); camera.position.add(to); orbit.target.copy(look); }
   } else { haunted(now); if (swing) swingOn(now); }
