@@ -41,10 +41,15 @@ textarea{height:84px;font-size:13px}
 input[type=color]{width:100%;height:44px;border:0;border-radius:12px;background:var(--mid);padding:5px}
 .frames{display:grid;grid-template-columns:repeat(4,1fr);gap:7px}.frames button{padding:4px 2px 6px;font-size:14px}.frames canvas{position:static;width:100%;height:auto}
 #hist{align-items:flex-start;flex-wrap:nowrap}
-#cube{position:relative;width:96px;height:96px;margin:4px 6px 0 14px;perspective:420px}#cube:focus-within{outline:2px dashed var(--mid);outline-offset:8px;border-radius:8px}
-#cube>div{position:absolute;left:50%;top:50%;transform-style:preserve-3d}
-.face{position:absolute;width:64px;height:64px;left:-32px;top:-32px;display:grid;grid-template:14px 1fr 14px/14px 1fr 14px;backface-visibility:hidden;background:#fffdf7;outline:1px solid var(--mid);color:var(--deep)}
-.face button{min-height:0;padding:0;border-radius:0;background:none;color:inherit;font-size:13px;overflow:visible;backface-visibility:hidden}.face button.mid{margin:0 -13px;font-weight:800}.face button:hover{background:var(--lime)}.face button.mid:hover{margin:0;box-shadow:0 0 0 13px var(--lime)}.face button.on{box-shadow:0 0 0 13px var(--lime);margin:0;background:var(--lime)}
+#cube{position:relative;width:140px;height:128px;margin:-6px -6px 0 0;perspective:520px;touch-action:none;user-select:none;cursor:grab}#cube.held,#cube.held *{cursor:grabbing!important}
+#cube:has(.turning :focus-visible){outline:2px dashed var(--mid);border-radius:12px}
+#cube .turning{position:absolute;left:50%;top:46%;transform-style:preserve-3d}#cube button{min-height:0;padding:0;border-radius:0;background:none;outline:0}
+#home-view{position:absolute;left:0;top:4px;width:28px;height:28px;color:#6d727b}#home-view:hover{color:#1f7fc4}#home-view:focus-visible{outline:2px solid var(--mid)!important}#home-view svg{display:block;width:20px;height:20px;margin:auto;fill:currentColor}
+.ring{position:absolute;width:124px;height:124px;left:-62px;top:-62px;border-radius:50%;transform:rotateX(90deg) translateZ(-33px);border:17px solid #a3a8b0d9;box-shadow:0 0 0 1px #7f858e80,inset 0 0 0 1px #7f858e80;background:radial-gradient(#25283059 30%,#25283000 68%)}
+.ring button{position:absolute;width:20px;height:18px;left:35px;top:36px;color:#fff;font-size:15px;font-weight:800;line-height:18px;text-shadow:0 0 3px #30343c}.ring .N{top:-18px}.ring .S{top:90px}.ring .E{left:89px}.ring .W{left:-19px}.ring .hot{color:#bfe3ff}
+.face{position:absolute;width:56px;height:56px;left:-28px;top:-28px;display:grid;grid-template:12px 1fr 12px/12px 1fr 12px;backface-visibility:hidden;background-image:linear-gradient(135deg,#ffffff80,#fff0 55%,#0000001a);box-shadow:inset 0 0 0 1px #8b9099,inset 0 0 0 2px #ffffff70}
+.face button{color:#3e434b;cursor:inherit;backface-visibility:hidden}.face button.mid{display:grid;place-content:center;font-size:12px;font-weight:800;letter-spacing:.02em;text-transform:uppercase;overflow:visible}
+#cube .face button.hot{background:#4aa8ea99}.face button.mid.hot{color:#0b3d63}
 @media(max-width:1180px){#clock{top:70px}}
 dialog{width:min(560px,calc(100% - 28px));max-height:86svh;overflow:auto;border:0;border-radius:18px;background:var(--violet);color:#fff;padding:20px}dialog::backdrop{background:#250e4eb0}
 dialog h2:first-child{font-size:26px;margin-top:0}
@@ -64,7 +69,7 @@ h3{font-size:18px;margin:14px 0 6px}
 body.show{grid-template-columns:1fr;grid-template-rows:1fr}body.show aside{display:none}
 #table{overflow-x:auto;margin-bottom:14px}#table table{width:100%;border-collapse:collapse;font-size:15px}#table td,#table thead th{white-space:nowrap}#table th,#table td{padding:8px;border-bottom:1px solid var(--mid);text-align:left;vertical-align:top;font-variant-numeric:tabular-nums}#table thead th{color:var(--soft);font-weight:500}#table tbody th{font-weight:500;overflow-wrap:anywhere;min-width:90px}#table small{display:block;color:var(--soft)}#table .won small{color:var(--lime)}#table td.total{font-size:26px;font-weight:800;line-height:1.1;color:var(--lime)}#table .me th{font-weight:800;color:var(--lime)}
 #over{width:min(760px,calc(100% - 28px))}#verdict{overflow-wrap:anywhere}
-@media(max-width:760px){body{grid-template-columns:minmax(0,1fr);grid-template-rows:50svh minmax(0,1fr)}#hud b{font-size:32px}.bar button{padding:4px 9px}#cams{max-width:34%}#cube{width:72px;height:72px;margin:0 2px 0 8px;zoom:.8}#clock{top:64px}.pair{grid-template-columns:1fr;gap:4px}#count{font-size:110px}#stage h2{font-size:26px}#stage{padding:8px 14px}#board{top:112px;width:200px;font-size:13px;padding:4px 9px}#board p{padding:2px 0}.tag{font-size:13px;padding:2px 7px}}
+@media(max-width:760px){body{grid-template-columns:minmax(0,1fr);grid-template-rows:50svh minmax(0,1fr)}#hud b{font-size:32px}.bar button{padding:4px 9px}#cams{max-width:34%}#cube{zoom:.72}#clock{top:64px}.pair{grid-template-columns:1fr;gap:4px}#count{font-size:110px}#stage h2{font-size:26px}#stage{padding:8px 14px}#board{top:112px;width:200px;font-size:13px;padding:4px 9px}#board p{padding:2px 0}.tag{font-size:13px;padding:2px 7px}}
 </style>
 <script type="importmap">{"imports":{
 "three":"/lib/three/build/three.module.min.js",
@@ -74,7 +79,7 @@ body.show{grid-template-columns:1fr;grid-template-rows:1fr}body.show aside{displ
 <h1>Zook Arena</h1>
 <div id="view"><canvas id="c" tabindex="0" aria-label="Your Zook in 3D"></canvas>
 <div class="bar" id="cams"></div>
-<div class="bar" id="hist"><button id="undo">Undo</button><button id="redo">Redo</button><div id="cube" role="group" aria-label="Look from"></div></div>
+<div class="bar" id="hist"><button id="undo">Undo</button><button id="redo">Redo</button><div id="cube" role="group" aria-label="View cube"><button id="home-view" aria-label="Reset view" title="Reset view"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2 1 10h3v8h4v-5h4v5h4v-8h3z"/></svg></button></div></div>
 <div id="hud" hidden><b id="time">0.0</b> s<p id="dist"></p></div>
 <div id="clock" hidden><b id="left">0:00</b><span id="versus"></span></div>
 <div id="stage" hidden><h2 id="event"></h2><p id="banner" role="status"></p></div><div id="count" hidden></div>

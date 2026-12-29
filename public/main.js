@@ -326,7 +326,11 @@ function swingOn(now) {
   orbit.target.lerpVectors(swing.from, swing.to, e); look.copy(orbit.target); camera.position.setFromSpherical(new THREE.Spherical(m(a.radius, b.radius), m(a.phi, b.phi), m(a.theta, b.theta))).add(look); if (k === 1) swing = null;
 }
 canvas.addEventListener('pointerdown', () => { swing = null; }, true); canvas.addEventListener('wheel', () => { swing = null; }, { passive: true });
-$('cams').innerHTML = '<button id="reset">Reset view</button>'; $('reset').onclick = view; const cube = viewCube($('cube'), snap);
+$('home-view').onclick = view;
+const cube = viewCube($('cube'), snap, (across, down) => { // dragging the cube turns the view the same way
+  swing = null; const s = new THREE.Spherical().setFromVector3(camera.position.clone().sub(orbit.target));
+  s.theta -= across; s.phi = Math.min(orbit.maxPolarAngle, Math.max(1e-4, s.phi - down)); camera.position.setFromSpherical(s).add(orbit.target); orbit.update();
+});
 
 // ---------- practice runs ----------
 // Nobody steers. Each Zook faces its task and heads for it by itself; the design decides how well it goes.
