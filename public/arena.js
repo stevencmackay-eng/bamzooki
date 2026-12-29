@@ -54,7 +54,7 @@ export function makeArena({ R, scene, camera, orbit, canvas, floor, shape, mater
         w.forEach((i, j) => ring(r + 0.14, r + 0.34, flat(COLOURS[i % 8], 1, 2), 0.006, j ? Math.PI : 0, Math.PI, host));
         const contest = new Contest(R, event, w.map(i => designs[i])); heats.push({ who: w, contest, host, radius: r, turn: 0, actors: actors(contest, host) });
       });
-      at.extent = n === 1 ? rings[0].radius : Math.hypot(across, rows) * gap / 2;
+      at.extent = n === 1 ? rings[0].radius : Math.hypot(across, rows) * gap / 2.5;
     }
     floor.position.y = 0; root.updateMatrixWorld(true); return heats[0].contest;
   }
